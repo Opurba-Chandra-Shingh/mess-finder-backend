@@ -48,10 +48,8 @@ function uniqueNumber() {
     return Date.now() % 1e9;
 }
 
-// Removes a user the tests created (the profile first, because it points at the user).
+// Removes a user the tests created.
 async function deleteTestUser(userId) {
-    await query('DELETE FROM student_profiles WHERE student_id = ?', [userId]);
-    await query('DELETE FROM manager_profiles WHERE manager_id = ?', [userId]);
     await query('DELETE FROM users WHERE user_id = ?', [userId]);
 }
 

@@ -51,12 +51,12 @@ BEGIN
         UPDATE rent_dues SET status = 'overdue' WHERE due_id = v_due_id;
 
         IF v_student_id IS NOT NULL THEN
-            INSERT INTO notifications (user_id, message)
-            VALUES (v_student_id, CONCAT('Your rent for ', v_month_text, ' is overdue.'));
+            INSERT INTO alerts (alert_type, user_id, body)
+            VALUES ('notification', v_student_id, CONCAT('Your rent for ', v_month_text, ' is overdue.'));
         END IF;
 
-        INSERT INTO notifications (user_id, message)
-        VALUES (v_manager_id, CONCAT('Overdue rent: ', v_member, ' (', v_month_text, ').'));
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', v_manager_id, CONCAT('Overdue rent: ', v_member, ' (', v_month_text, ').'));
 
         SET p_marked = p_marked + 1;
     END LOOP;

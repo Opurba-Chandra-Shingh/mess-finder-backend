@@ -59,8 +59,8 @@ BEGIN
     SELECT student_id INTO v_student_id FROM mess_members WHERE member_id = NEW.member_id;
 
     IF v_student_id IS NOT NULL THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (v_student_id,
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', v_student_id,
                 CONCAT('Payment of ', FORMAT(NEW.amount, 0), ' BDT received (', NEW.payment_type, ').'));
     END IF;
 END$$

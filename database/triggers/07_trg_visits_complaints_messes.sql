@@ -1,12 +1,7 @@
 -- ====================================================================
--- Triggers of visit_requests, complaints and messes
---
---   * visit request: the visit time must be in the future; the manager is
---     told about a new request; the student is told when it is confirmed or rejected
---   * complaint: every admin is told about a new complaint; the person who
---     complained is told when the status changes
---   * mess: the admins are told about a new mess; the manager is told when
---     the status of the mess changes (verified, suspended, closed)
+-- Triggers of visit_requests and messes
+-- (Complaint notifications are created in the backend because complaints
+--  and notifications share the alerts table.)
 -- ====================================================================
 USE mess_finder;
 
@@ -46,8 +41,8 @@ BEGIN
     SELECT manager_id INTO v_manager_id FROM messes WHERE mess_id = NEW.mess_id;
     SELECT full_name  INTO v_student    FROM users  WHERE user_id = NEW.student_id;
 
-    INSERT INTO notifications (user_id, message)
-    VALUES (v_manager_id,
+    INSERT INTO alerts (alert_type, user_id, body)
+    VALUES ('notification', v_manager_id,
             CONCAT(v_student, ' requested a visit on ', DATE_FORMAT(NEW.visit_time, '%e %b, %l:%i %p'), '.'));
 END$$
 
@@ -61,33 +56,10 @@ BEGIN
     IF OLD.status <> NEW.status AND NEW.status IN ('confirmed', 'rejected') THEN
         SELECT mess_name INTO v_mess_name FROM messes WHERE mess_id = NEW.mess_id;
 
-        INSERT INTO notifications (user_id, message)
-        VALUES (NEW.student_id,
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', NEW.student_id,
                 CONCAT('Your visit to ', v_mess_name, ' was ', NEW.status, ' (',
                        DATE_FORMAT(NEW.visit_time, '%e %b, %l:%i %p'), ').'));
-    END IF;
-END$$
-
-
-CREATE TRIGGER trg_complaints_after_insert
-AFTER INSERT ON complaints
-FOR EACH ROW
-BEGIN
-    INSERT INTO notifications (user_id, message)
-    SELECT user_id, CONCAT('New complaint: ', NEW.subject)
-      FROM users
-     WHERE role = 'admin' AND is_active = 1;
-END$$
-
-
-CREATE TRIGGER trg_complaints_after_update
-AFTER UPDATE ON complaints
-FOR EACH ROW
-BEGIN
-    IF OLD.status <> NEW.status THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (NEW.complainant_id,
-                CONCAT('Your complaint "', NEW.subject, '" is now ', REPLACE(NEW.status, '_', ' '), '.'));
     END IF;
 END$$
 
@@ -97,8 +69,8 @@ AFTER INSERT ON messes
 FOR EACH ROW
 BEGIN
     IF NEW.status = 'pending' THEN
-        INSERT INTO notifications (user_id, message)
-        SELECT user_id, CONCAT('New mess waiting for verification: ', NEW.mess_name, '.')
+        INSERT INTO alerts (alert_type, user_id, body)
+        SELECT 'notification', user_id, CONCAT('New mess waiting for verification: ', NEW.mess_name, '.')
           FROM users
          WHERE role = 'admin' AND is_active = 1;
     END IF;
@@ -110,8 +82,8 @@ AFTER UPDATE ON messes
 FOR EACH ROW
 BEGIN
     IF OLD.status <> NEW.status THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (NEW.manager_id,
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', NEW.manager_id,
                 CONCAT('Your mess ', NEW.mess_name, ' is now ', NEW.status, '.'));
     END IF;
 END$$

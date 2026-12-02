@@ -1,27 +1,28 @@
-// The notifications of the logged in user (every role). Triggers and events create them.
+// Notifications: stored in `alerts` with alert_type = 'notification'.
 const { query } = require('../config/db');
 const AppError = require('../utils/app-error');
 const check = require('../utils/validate');
 
 // GET /api/notifications?unread=1&page=1
-// Newest first. unread_count is the number for the bell icon.
 async function list(req, res) {
     const page = check.integer(req.query.page, 'Page', { fallback: 1, max: 100000 });
     const limit = check.integer(req.query.limit, 'Limit', { fallback: 20, max: 100 });
     const onlyUnread = req.query.unread === '1' || req.query.unread === 'true';
 
-    const where = onlyUnread ? 'user_id = ? AND is_read = 0' : 'user_id = ?';
+    const where = onlyUnread
+        ? "alert_type = 'notification' AND user_id = ? AND is_read = 0"
+        : "alert_type = 'notification' AND user_id = ?";
     const [totalRows, rows, unread] = await Promise.all([
-        query(`SELECT COUNT(*) AS total FROM notifications WHERE ${where}`, [req.user.id]),
+        query(`SELECT COUNT(*) AS total FROM alerts WHERE ${where}`, [req.user.id]),
         query(
-            `SELECT notification_id, message, is_read, created_at
-               FROM notifications
+            `SELECT alert_id AS notification_id, body AS message, is_read, created_at
+               FROM alerts
               WHERE ${where}
-              ORDER BY created_at DESC, notification_id DESC
+              ORDER BY created_at DESC, alert_id DESC
               LIMIT ? OFFSET ?`,
             [req.user.id, limit, (page - 1) * limit]
         ),
-        query('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND is_read = 0', [req.user.id]),
+        query("SELECT COUNT(*) AS n FROM alerts WHERE alert_type = 'notification' AND user_id = ? AND is_read = 0", [req.user.id]),
     ]);
 
     const total = totalRows[0].total;
@@ -31,14 +32,20 @@ async function list(req, res) {
 // PATCH /api/notifications/:id/read
 async function markRead(req, res) {
     const id = check.integer(req.params.id, 'Notification id');
-    const result = await query('UPDATE notifications SET is_read = 1 WHERE notification_id = ? AND user_id = ?', [id, req.user.id]);
+    const result = await query(
+        "UPDATE alerts SET is_read = 1 WHERE alert_id = ? AND user_id = ? AND alert_type = 'notification'",
+        [id, req.user.id]
+    );
     if (result.affectedRows === 0) throw new AppError(404, 'Notification not found');
     res.json({ notification_id: id, is_read: 1 });
 }
 
 // PATCH /api/notifications/read-all
 async function markAllRead(req, res) {
-    const result = await query('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0', [req.user.id]);
+    const result = await query(
+        "UPDATE alerts SET is_read = 1 WHERE user_id = ? AND alert_type = 'notification' AND is_read = 0",
+        [req.user.id]
+    );
     res.json({ marked: result.affectedRows });
 }
 

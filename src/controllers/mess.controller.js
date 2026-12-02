@@ -5,6 +5,7 @@ const AppError = require('../utils/app-error');
 const check = require('../utils/validate');
 const { groupRoomsAndSeats } = require('../utils/room-seats');
 const { listReviews } = require('../utils/review-queries');
+const { expandFacilities, expandUniversities } = require('../utils/mess-json');
 
 // Ways to sort the list. The website sends a word, we pick the SQL from this list,
 // so nothing the user types ever becomes part of the SQL text.
@@ -31,9 +32,9 @@ function escapeLike(value) {
 // and the admin sees all. Anything else is "not found", so a hidden mess is not revealed.
 async function loadVisibleMess(messId, user) {
     const rows = await query(
-        `SELECT me.*, a.area_name, u.full_name AS manager_name
+        `SELECT me.*, a.name AS area_name, u.full_name AS manager_name
            FROM messes AS me
-           JOIN areas AS a ON a.area_id = me.area_id
+           JOIN locations AS a ON a.location_id = me.area_id
            JOIN users AS u ON u.user_id = me.manager_id
           WHERE me.mess_id = ?`,
         [messId]
@@ -84,21 +85,18 @@ async function list(req, res) {
     if (isYes(q.utility_included)) where.push('ms.utility_included = 1');
     if (isYes(q.only_free)) where.push('ms.free_seats > 0');
 
-    // the mess must have ALL the chosen facilities
+    // the mess must have ALL the chosen facilities (JSON array on messes)
     const facilityIds = check.idList(q.facility_ids, 'Facility');
-    if (facilityIds.length > 0) {
-        where.push(`(SELECT COUNT(DISTINCT mf.facility_id)
-                       FROM mess_facilities AS mf
-                      WHERE mf.mess_id = ms.mess_id AND mf.facility_id IN (?)) = ?`);
-        whereParams.push(facilityIds, facilityIds.length);
+    for (const fid of facilityIds) {
+        where.push('JSON_CONTAINS(me.facilities, CAST(? AS JSON))');
+        whereParams.push(String(fid));
     }
 
     // messes that list this university as a nearby university
-    // (on the /nearby route university_id means something else, see below)
     if (q.university_id !== undefined && req.nearUniversityId === undefined) {
-        where.push(`EXISTS (SELECT 1 FROM mess_universities AS mu
-                             WHERE mu.mess_id = ms.mess_id AND mu.university_id = ?)`);
-        whereParams.push(check.integer(q.university_id, 'University'));
+        const uid = check.integer(q.university_id, 'University');
+        where.push('JSON_CONTAINS(me.nearby_universities, JSON_OBJECT(\'university_id\', ?))');
+        whereParams.push(uid);
     }
 
     // words in the name, the address or the description
@@ -117,7 +115,7 @@ async function list(req, res) {
     if (nearId !== undefined) {
         const km = check.optionalNumber(q.km, 'Distance', { min: 0.1, max: 100 }) ?? 3;
         const distance = 'fn_distance_km(un.latitude, un.longitude, ms.latitude, ms.longitude)';
-        nearJoin = 'JOIN universities AS un ON un.university_id = ?';
+        nearJoin = "JOIN locations AS un ON un.location_id = ? AND un.location_type = 'university'";
         nearParams.push(check.integer(nearId, 'University'));
         distanceSelect = `${distance} AS distance_km`;
         where.push(`${distance} <= ?`);
@@ -143,7 +141,8 @@ async function list(req, res) {
         `SELECT ms.mess_id, ms.mess_name, ms.mess_type, ms.address, ms.area_id, ms.area_name,
                 ms.has_meal, ms.meal_cost_monthly, ms.utility_included, ms.advance_amount,
                 ms.total_seats, ms.free_seats, ms.min_rent, ms.max_rent,
-                ms.avg_rating, ms.review_count, me.established_year, ${distanceSelect}
+                ms.avg_rating, ms.review_count, me.established_year, me.facilities AS facility_ids,
+                ${distanceSelect}
          ${from}
          ORDER BY ${SORTS[sortName]}
          LIMIT ? OFFSET ?`,
@@ -153,15 +152,6 @@ async function list(req, res) {
     // add the facilities, and "is_interested" for a logged in student
     if (rows.length > 0) {
         const messIds = rows.map((row) => row.mess_id);
-
-        const facilities = await query(
-            `SELECT mf.mess_id, f.facility_id, f.facility_name
-               FROM mess_facilities AS mf
-               JOIN facilities AS f ON f.facility_id = mf.facility_id
-              WHERE mf.mess_id IN (?)
-              ORDER BY f.facility_name`,
-            [messIds]
-        );
 
         let interestedIds = new Set();
         if (req.user && req.user.role === 'student') {
@@ -173,8 +163,8 @@ async function list(req, res) {
         }
 
         for (const row of rows) {
-            row.facilities = facilities.filter((f) => f.mess_id === row.mess_id)
-                .map((f) => ({ facility_id: f.facility_id, facility_name: f.facility_name }));
+            row.facilities = expandFacilities(row.facility_ids);
+            delete row.facility_ids;
             row.is_interested = interestedIds.has(row.mess_id);
         }
     }
@@ -198,22 +188,11 @@ async function details(req, res) {
     const messId = check.integer(req.params.id, 'Mess id');
     const mess = await loadVisibleMess(messId, req.user);
 
-    const [stats, facilities, universities, history, ratings] = await Promise.all([
+    const [stats, universities, history, ratings] = await Promise.all([
         query(
             `SELECT total_seats, free_seats, min_rent, max_rent, avg_rating, review_count
                FROM v_mess_summary WHERE mess_id = ?`, [messId]),
-        query(
-            `SELECT f.facility_id, f.facility_name
-               FROM mess_facilities AS mf
-               JOIN facilities AS f ON f.facility_id = mf.facility_id
-              WHERE mf.mess_id = ?
-              ORDER BY f.facility_name`, [messId]),
-        query(
-            `SELECT un.university_id, un.name, un.short_name, mu.distance_km
-               FROM mess_universities AS mu
-               JOIN universities AS un ON un.university_id = mu.university_id
-              WHERE mu.mess_id = ?
-              ORDER BY mu.distance_km`, [messId]),
+        expandUniversities(mess.nearby_universities),
         query('SELECT established_year, total_members_ever, current_members FROM v_mess_history WHERE mess_id = ?', [messId]),
         query(
             `SELECT ROUND(AVG(rating), 2) AS overall,
@@ -223,6 +202,7 @@ async function details(req, res) {
                     COUNT(*) AS review_count
                FROM reviews WHERE mess_id = ?`, [messId]),
     ]);
+    const facilities = expandFacilities(mess.facilities);
 
     const viewer = {
         logged_in: Boolean(req.user),
@@ -244,13 +224,13 @@ async function details(req, res) {
                    JOIN seats AS s ON s.seat_id = m.seat_id
                    JOIN rooms AS r ON r.room_id = s.room_id
                   WHERE m.student_id = ? AND r.mess_id = ? LIMIT 1`, [req.user.id, messId]),
-            query('SELECT conversation_id FROM conversations WHERE mess_id = ? AND student_id = ?', [messId, req.user.id]),
+            query('SELECT 1 FROM messages WHERE mess_id = ? AND student_id = ? LIMIT 1', [messId, req.user.id]),
         ]);
         viewer.is_interested = interest.length > 0;
         viewer.has_reviewed = review.length > 0;
         viewer.is_member = member.length > 0;
         viewer.can_review = viewer.is_member && !viewer.has_reviewed;
-        viewer.conversation_id = conversation.length > 0 ? conversation[0].conversation_id : null;
+        viewer.conversation_id = conversation.length > 0 ? messId * 1000000 + req.user.id : null;
     }
 
     const answer = {

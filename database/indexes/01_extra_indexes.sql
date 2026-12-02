@@ -1,13 +1,9 @@
 -- ====================================================================
 -- Extra indexes for the queries the website runs most often.
--- (Primary keys, unique keys and foreign keys already have an index;
---  the tables in schema/ also have a few. These are the ones added on top.)
--- Run indexes/ after seed/, the tables must exist.
--- queries/advanced/09_index_explain_demo.sql shows what an index does with EXPLAIN.
 -- ====================================================================
 USE mess_finder;
 
--- Seat counts per room and status (free seats on every mess card)
+-- Seat counts per room and status
 ALTER TABLE seats
     ADD INDEX idx_seats_room_status (room_id, status);
 
@@ -20,11 +16,8 @@ ALTER TABLE payments
     ADD INDEX idx_payments_member_paid_at (member_id, paid_at);
 
 -- Newsfeed: open posts, newest first
-ALTER TABLE vacancy_posts
-    ADD INDEX idx_vacancy_posts_status_created (status, created_at);
-
-ALTER TABLE seat_wanted_posts
-    ADD INDEX idx_wanted_posts_status_created (status, created_at);
+ALTER TABLE posts
+    ADD INDEX idx_posts_status_created (status, created_at);
 
 -- Manager's visit request list
 ALTER TABLE visit_requests

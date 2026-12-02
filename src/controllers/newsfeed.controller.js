@@ -15,11 +15,12 @@ async function addDetails(rows, user) {
     const messIds = [...new Set(rows.filter((row) => row.mess_id).map((row) => row.mess_id))];
 
     const seats = vacancyIds.length === 0 ? [] : await query(
-        `SELECT ps.post_id, s.seat_id, r.room_no, s.seat_label, s.monthly_rent, s.status
-           FROM post_seats AS ps
-           JOIN seats AS s ON s.seat_id = ps.seat_id
+        `SELECT p.post_id, s.seat_id, r.room_no, s.seat_label, s.monthly_rent, s.status
+           FROM posts AS p
+           JOIN JSON_TABLE(p.seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt
+           JOIN seats AS s ON s.seat_id = jt.seat_id
            JOIN rooms AS r ON r.room_id = s.room_id
-          WHERE ps.post_id IN (?)
+          WHERE p.post_id IN (?)
           ORDER BY r.room_no, s.seat_label`,
         [vacancyIds]
     );
@@ -30,12 +31,13 @@ async function addDetails(rows, user) {
     );
 
     const wanted = wantedIds.length === 0 ? [] : await query(
-        `SELECT wp.wanted_id, wp.university_id, pu.short_name AS preferred_university, au.short_name AS author_university
-           FROM seat_wanted_posts AS wp
-           JOIN student_profiles AS sp ON sp.student_id = wp.student_id
-           JOIN universities AS au ON au.university_id = sp.university_id
-           LEFT JOIN universities AS pu ON pu.university_id = wp.university_id
-          WHERE wp.wanted_id IN (?)`,
+        `SELECT p.post_id AS wanted_id, p.university_id,
+                pu.short_name AS preferred_university, au.short_name AS author_university
+           FROM posts AS p
+           JOIN users AS u ON u.user_id = p.student_id
+           JOIN locations AS au ON au.location_id = u.university_id
+           LEFT JOIN locations AS pu ON pu.location_id = p.university_id
+          WHERE p.post_id IN (?)`,
         [wantedIds]
     );
 
@@ -109,7 +111,13 @@ async function feed(req, res) {
 // ---------- seat wanted posts (students) ----------
 
 async function loadWantedPost(wantedId) {
-    const rows = await query('SELECT * FROM seat_wanted_posts WHERE wanted_id = ?', [wantedId]);
+    const rows = await query(
+        `SELECT post_id AS wanted_id, student_id, title, description, area_id, university_id,
+                budget_min, budget_max, mess_type, target_date AS needed_from, status, created_at
+           FROM posts
+          WHERE post_id = ? AND post_type = 'wanted'`,
+        [wantedId]
+    );
     return rows[0];
 }
 
@@ -130,7 +138,7 @@ async function createSeatWanted(req, res) {
     }
 
     const open = await query(
-        "SELECT COUNT(*) AS n FROM seat_wanted_posts WHERE student_id = ? AND status = 'open'",
+        "SELECT COUNT(*) AS n FROM posts WHERE post_type = 'wanted' AND student_id = ? AND status = 'open'",
         [req.user.id]
     );
     if (open[0].n >= MAX_OPEN_WANTED_POSTS) {
@@ -138,9 +146,9 @@ async function createSeatWanted(req, res) {
     }
 
     const [result] = await pool.query(
-        `INSERT INTO seat_wanted_posts
-                (student_id, title, description, area_id, university_id, budget_min, budget_max, mess_type, needed_from)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO posts
+                (post_type, student_id, title, description, area_id, university_id, budget_min, budget_max, mess_type, target_date)
+         VALUES ('wanted', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
             req.user.id,
             check.text(body.title, 'Title', { min: 3, max: 150 }),
@@ -159,11 +167,13 @@ async function createSeatWanted(req, res) {
 // GET /api/seat-wanted/my
 async function mySeatWanted(req, res) {
     res.json(await query(
-        `SELECT wp.*, (SELECT COUNT(*) FROM post_comments AS pc
-                        WHERE pc.wanted_post_id = wp.wanted_id AND pc.is_deleted = 0) AS comment_count
-           FROM seat_wanted_posts AS wp
-          WHERE wp.student_id = ? AND wp.status <> 'removed'
-          ORDER BY wp.created_at DESC`,
+        `SELECT p.post_id AS wanted_id, p.student_id, p.title, p.description, p.area_id, p.university_id,
+                p.budget_min, p.budget_max, p.mess_type, p.target_date AS needed_from, p.status, p.created_at,
+                (SELECT COUNT(*) FROM post_comments AS pc
+                  WHERE pc.post_id = p.post_id AND pc.is_deleted = 0) AS comment_count
+           FROM posts AS p
+          WHERE p.post_type = 'wanted' AND p.student_id = ? AND p.status <> 'removed'
+          ORDER BY p.created_at DESC`,
         [req.user.id]
     ));
 }
@@ -177,7 +187,7 @@ async function closeSeatWanted(req, res) {
     if (post.status !== 'open') {
         throw new AppError(400, 'This post is not open');
     }
-    await query("UPDATE seat_wanted_posts SET status = 'closed' WHERE wanted_id = ?", [post.wanted_id]);
+    await query("UPDATE posts SET status = 'closed' WHERE post_id = ?", [post.wanted_id]);
     res.json(await loadWantedPost(post.wanted_id));
 }
 

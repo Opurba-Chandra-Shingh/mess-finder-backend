@@ -21,15 +21,16 @@ async function toggle(req, res) {
 }
 
 // GET /api/interests/my
-// The messes the student marked, newest first, with the chat if there is one.
 async function mine(req, res) {
     const rows = await query(
         `SELECT ms.mess_id, ms.mess_name, ms.mess_type, ms.address, ms.area_id, ms.area_name,
                 ms.total_seats, ms.free_seats, ms.min_rent, ms.max_rent, ms.avg_rating, ms.review_count,
-                i.created_at AS interested_at, c.conversation_id
+                i.created_at AS interested_at,
+                (SELECT IF(COUNT(*) > 0, i.mess_id * 1000000 + i.student_id, NULL)
+                   FROM messages AS msg
+                  WHERE msg.mess_id = i.mess_id AND msg.student_id = i.student_id) AS conversation_id
            FROM interests AS i
            JOIN v_mess_summary AS ms ON ms.mess_id = i.mess_id
-           LEFT JOIN conversations AS c ON c.mess_id = i.mess_id AND c.student_id = i.student_id
           WHERE i.student_id = ?
           ORDER BY i.created_at DESC`,
         [req.user.id]
@@ -38,7 +39,6 @@ async function mine(req, res) {
 }
 
 // GET /api/manager/interests
-// The students who are interested in the mess of the manager, newest first.
 async function forManager(req, res) {
     const mess = await getOwnMess(req.user.id);
     const page = check.integer(req.query.page, 'Page', { fallback: 1, max: 100000 });
@@ -46,15 +46,16 @@ async function forManager(req, res) {
 
     const totalRows = await query('SELECT COUNT(*) AS total FROM interests WHERE mess_id = ?', [mess.mess_id]);
     const rows = await query(
-        `SELECT u.user_id AS student_id, u.full_name, u.phone, sp.gender, sp.department,
+        `SELECT u.user_id AS student_id, u.full_name, u.phone, u.gender, u.department,
                 un.short_name AS university, i.created_at AS interested_at,
-                i.post_id, vp.title AS post_title, c.conversation_id
+                i.post_id, p.title AS post_title,
+                (SELECT IF(COUNT(*) > 0, i.mess_id * 1000000 + i.student_id, NULL)
+                   FROM messages AS msg
+                  WHERE msg.mess_id = i.mess_id AND msg.student_id = i.student_id) AS conversation_id
            FROM interests AS i
            JOIN users AS u ON u.user_id = i.student_id
-           JOIN student_profiles AS sp ON sp.student_id = i.student_id
-           JOIN universities AS un ON un.university_id = sp.university_id
-           LEFT JOIN vacancy_posts AS vp ON vp.post_id = i.post_id
-           LEFT JOIN conversations AS c ON c.mess_id = i.mess_id AND c.student_id = i.student_id
+           JOIN locations AS un ON un.location_id = u.university_id
+           LEFT JOIN posts AS p ON p.post_id = i.post_id
           WHERE i.mess_id = ?
           ORDER BY i.created_at DESC
           LIMIT ? OFFSET ?`,

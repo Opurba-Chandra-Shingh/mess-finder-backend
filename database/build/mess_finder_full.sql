@@ -21,108 +21,77 @@ USE mess_finder;
 
 -- >>>>>>>>>> schema/01_users_and_locations.sql
 -- ====================================================================
--- Mess Finder database - Users and locations
--- Tables: areas, universities, users, student_profiles, manager_profiles
--- Run the files in this folder in number order.
+-- Mess Finder database - Locations and Users (2NF, 15-table design)
+-- Tables: locations, users
+-- Merged: areas + universities -> locations
+--         users + student_profiles + manager_profiles -> users
 -- ====================================================================
 USE mess_finder;
 
 -- --------------------------------------------------------------------
--- areas: Areas of the city, used to filter messes
+-- locations: Areas and Universities in one table
 -- --------------------------------------------------------------------
-CREATE TABLE areas (
-    area_id   INT NOT NULL AUTO_INCREMENT,
-    area_name VARCHAR(80) NOT NULL,
-    city      VARCHAR(50) NOT NULL DEFAULT 'Dhaka',
+CREATE TABLE locations (
+    location_id    INT NOT NULL AUTO_INCREMENT,
+    location_type  ENUM('area','university') NOT NULL,
+    name           VARCHAR(150) NOT NULL,
+    short_name     VARCHAR(20),
+    city           VARCHAR(50) NOT NULL DEFAULT 'Dhaka',
+    parent_area_id INT,  -- set for universities (points to an area row)
+    latitude       DECIMAL(9,6),
+    longitude      DECIMAL(9,6),
 
-    CONSTRAINT pk_areas PRIMARY KEY (area_id),
-    CONSTRAINT uq_areas_area_name UNIQUE (area_name)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Areas of the city, used to filter messes';
-
--- --------------------------------------------------------------------
--- universities: Universities with coordinates for the nearby search
--- --------------------------------------------------------------------
-CREATE TABLE universities (
-    university_id INT NOT NULL AUTO_INCREMENT,
-    name          VARCHAR(150) NOT NULL,
-    short_name    VARCHAR(20),
-    area_id       INT NOT NULL,
-    latitude      DECIMAL(9,6) NOT NULL,
-    longitude     DECIMAL(9,6) NOT NULL,
-
-    CONSTRAINT pk_universities PRIMARY KEY (university_id),
-    CONSTRAINT uq_universities_name UNIQUE (name),
-    CONSTRAINT fk_universities_area FOREIGN KEY (area_id)
-        REFERENCES areas (area_id)
+    CONSTRAINT pk_locations PRIMARY KEY (location_id),
+    CONSTRAINT uq_locations_type_name UNIQUE (location_type, name),
+    CONSTRAINT fk_locations_parent_area FOREIGN KEY (parent_area_id)
+        REFERENCES locations (location_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_uni_lat CHECK (latitude BETWEEN -90 AND 90),  -- valid latitude
-    CONSTRAINT chk_uni_lng CHECK (longitude BETWEEN -180 AND 180)  -- valid longitude
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Universities with coordinates for the nearby search';
+    CONSTRAINT chk_loc_lat CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
+    CONSTRAINT chk_loc_lng CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+    CONSTRAINT chk_loc_uni_fields CHECK (
+        location_type = 'area' OR (parent_area_id IS NOT NULL AND latitude IS NOT NULL AND longitude IS NOT NULL)
+    )
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'City areas and universities';
 
 -- --------------------------------------------------------------------
--- users: All accounts: student, manager and admin
+-- users: All accounts (student, manager, admin) with profile columns
 -- --------------------------------------------------------------------
 CREATE TABLE users (
     user_id       INT NOT NULL AUTO_INCREMENT,
     full_name     VARCHAR(100) NOT NULL,
     email         VARCHAR(120) NOT NULL,
-    phone         VARCHAR(20) NOT NULL,  -- unique, managers search students by phone
+    phone         VARCHAR(20) NOT NULL,
     password_hash VARCHAR(255) NOT NULL,
     role          ENUM('student','manager','admin') NOT NULL,
     is_active     BOOLEAN NOT NULL DEFAULT 1,  -- 0 = blocked (soft delete)
     created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
+    -- Student profile columns (NULL for manager/admin)
+    university_id INT,
+    student_roll  VARCHAR(30),
+    department    VARCHAR(80),
+    gender        ENUM('male','female'),
+
+    -- Manager profile columns (NULL for student/admin)
+    nid_no        VARCHAR(20),
+    address       VARCHAR(255),
+    is_verified   BOOLEAN NOT NULL DEFAULT 0,  -- admin verifies managers
+
     CONSTRAINT pk_users PRIMARY KEY (user_id),
     CONSTRAINT uq_users_email UNIQUE (email),
     CONSTRAINT uq_users_phone UNIQUE (phone),
-    CONSTRAINT uq_user_role UNIQUE (user_id, role)  -- lets profile tables point at (user_id, role)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'All accounts: student, manager and admin';
-
--- --------------------------------------------------------------------
--- student_profiles: Extra details for student accounts (1:1 with users)
--- --------------------------------------------------------------------
-CREATE TABLE student_profiles (
-    student_id    INT NOT NULL,
-    role          ENUM('student','manager','admin') NOT NULL DEFAULT 'student',  -- always 'student'
-    university_id INT NOT NULL,
-    student_roll  VARCHAR(30),
-    department    VARCHAR(80),
-    gender        ENUM('male','female') NOT NULL,
-
-    CONSTRAINT pk_student_profiles PRIMARY KEY (student_id),
-    CONSTRAINT fk_student_profiles_user FOREIGN KEY (student_id, role)
-        REFERENCES users (user_id, role)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,  -- a manager account cannot get a student profile
-    CONSTRAINT fk_student_profiles_university FOREIGN KEY (university_id)
-        REFERENCES universities (university_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_sp_role CHECK (role = 'student')  -- role is always 'student'
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Extra details for student accounts (1:1 with users)';
-
--- --------------------------------------------------------------------
--- manager_profiles: Extra details for manager accounts (1:1 with users)
--- --------------------------------------------------------------------
-CREATE TABLE manager_profiles (
-    manager_id  INT NOT NULL,
-    role        ENUM('student','manager','admin') NOT NULL DEFAULT 'manager',  -- always 'manager'
-    nid_no      VARCHAR(20) NOT NULL,
-    address     VARCHAR(255),
-    is_verified BOOLEAN NOT NULL DEFAULT 0,  -- admin verifies managers
-
-    CONSTRAINT pk_manager_profiles PRIMARY KEY (manager_id),
-    CONSTRAINT uq_manager_profiles_nid_no UNIQUE (nid_no),
-    CONSTRAINT fk_manager_profiles_user FOREIGN KEY (manager_id, role)
-        REFERENCES users (user_id, role)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,  -- a student account cannot get a manager profile
-    CONSTRAINT chk_mp_role CHECK (role = 'manager')  -- role is always 'manager'
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Extra details for manager accounts (1:1 with users)';
+    CONSTRAINT uq_users_nid_no UNIQUE (nid_no),
+    CONSTRAINT fk_users_university FOREIGN KEY (university_id)
+        REFERENCES locations (location_id)
+        ON DELETE RESTRICT ON UPDATE NO ACTION
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'All accounts with student and manager profile fields';
 
 
 -- >>>>>>>>>> schema/02_mess_setup.sql
 -- ====================================================================
--- Mess Finder database - Mess setup (mess, facilities, rooms, seats)
--- Tables: messes, facilities, mess_facilities, mess_universities, rooms, seats, seat_rent_log
--- Run the files in this folder in number order.
+-- Mess Finder database - Mess setup (messes, rooms, seats)
+-- Merged: messes + facilities + mess_facilities + mess_universities -> messes
+--         seats + seat_rent_log -> seats
 -- ====================================================================
 USE mess_finder;
 
@@ -130,87 +99,44 @@ USE mess_finder;
 -- messes: Mess details, one mess per manager
 -- --------------------------------------------------------------------
 CREATE TABLE messes (
-    mess_id           INT NOT NULL AUTO_INCREMENT,
-    manager_id        INT NOT NULL,  -- UNIQUE: one manager runs one mess
-    area_id           INT NOT NULL,
-    mess_name         VARCHAR(120) NOT NULL,
-    address           VARCHAR(255) NOT NULL,
-    description       TEXT,
-    mess_type         ENUM('boys','girls') NOT NULL,
-    rules             TEXT,
-    established_year  YEAR,
-    contact_phone     VARCHAR(20) NOT NULL,  -- with country code, e.g. 8801711000000
-    contact_whatsapp  VARCHAR(20),
-    has_meal          BOOLEAN NOT NULL DEFAULT 0,
-    meal_cost_monthly DECIMAL(10,2),
-    utility_included  BOOLEAN NOT NULL DEFAULT 0,
-    advance_amount    DECIMAL(10,2) NOT NULL DEFAULT 0,
-    latitude          DECIMAL(9,6) NOT NULL,
-    longitude         DECIMAL(9,6) NOT NULL,
-    status            ENUM('pending','verified','suspended','closed') NOT NULL DEFAULT 'pending',  -- closed = soft delete
-    created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    mess_id             INT NOT NULL AUTO_INCREMENT,
+    manager_id          INT NOT NULL,  -- UNIQUE: one manager runs one mess
+    area_id             INT NOT NULL,
+    mess_name           VARCHAR(120) NOT NULL,
+    address             VARCHAR(255) NOT NULL,
+    description         TEXT,
+    mess_type           ENUM('boys','girls') NOT NULL,
+    rules               TEXT,
+    established_year    YEAR,
+    contact_phone       VARCHAR(20) NOT NULL,
+    contact_whatsapp    VARCHAR(20),
+    has_meal            BOOLEAN NOT NULL DEFAULT 0,
+    meal_cost_monthly   DECIMAL(10,2),
+    utility_included    BOOLEAN NOT NULL DEFAULT 0,
+    advance_amount      DECIMAL(10,2) NOT NULL DEFAULT 0,
+    latitude            DECIMAL(9,6) NOT NULL,
+    longitude           DECIMAL(9,6) NOT NULL,
+    facilities          JSON NOT NULL DEFAULT (JSON_ARRAY()),           -- array of facility_ids, e.g. [1, 2, 5]
+    nearby_universities JSON NOT NULL DEFAULT (JSON_ARRAY()),           -- [{"university_id": 1, "distance_km": 0.7}]
+    status              ENUM('pending','verified','suspended','closed') NOT NULL DEFAULT 'pending',
+    created_at          TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT pk_messes PRIMARY KEY (mess_id),
-    CONSTRAINT uq_messes_manager UNIQUE (manager_id),  -- one manager, one mess
+    CONSTRAINT uq_messes_manager UNIQUE (manager_id),
     FULLTEXT KEY ftx_messes_description (description),
     KEY idx_messes_area_id_mess_type_status (area_id, mess_type, status),
     CONSTRAINT fk_messes_manager FOREIGN KEY (manager_id)
-        REFERENCES manager_profiles (manager_id)
+        REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_messes_area FOREIGN KEY (area_id)
-        REFERENCES areas (area_id)
+        REFERENCES locations (location_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_mess_meal CHECK (has_meal = 1 OR meal_cost_monthly IS NULL),  -- meal cost only if the mess serves meals
-    CONSTRAINT chk_mess_meal_cost CHECK (meal_cost_monthly IS NULL OR meal_cost_monthly >= 0),  -- meal cost cannot be negative
-    CONSTRAINT chk_mess_advance CHECK (advance_amount >= 0),  -- advance cannot be negative
-    CONSTRAINT chk_mess_lat CHECK (latitude BETWEEN -90 AND 90),  -- valid latitude
-    CONSTRAINT chk_mess_lng CHECK (longitude BETWEEN -180 AND 180)  -- valid longitude
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Mess details, one mess per manager';
-
--- --------------------------------------------------------------------
--- facilities: Facility list: wifi, gas, generator...
--- --------------------------------------------------------------------
-CREATE TABLE facilities (
-    facility_id   INT NOT NULL AUTO_INCREMENT,
-    facility_name VARCHAR(50) NOT NULL,
-
-    CONSTRAINT pk_facilities PRIMARY KEY (facility_id),
-    CONSTRAINT uq_facilities_facility_name UNIQUE (facility_name)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Facility list: wifi, gas, generator...';
-
--- --------------------------------------------------------------------
--- mess_facilities: Facilities a mess has (many-to-many)
--- --------------------------------------------------------------------
-CREATE TABLE mess_facilities (
-    mess_id     INT NOT NULL,
-    facility_id INT NOT NULL,
-
-    CONSTRAINT pk_mess_facilities PRIMARY KEY (mess_id, facility_id),
-    CONSTRAINT fk_mess_facilities_mess FOREIGN KEY (mess_id)
-        REFERENCES messes (mess_id)
-        ON DELETE CASCADE ON UPDATE NO ACTION,
-    CONSTRAINT fk_mess_facilities_facility FOREIGN KEY (facility_id)
-        REFERENCES facilities (facility_id)
-        ON DELETE CASCADE ON UPDATE NO ACTION
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Facilities a mess has (many-to-many)';
-
--- --------------------------------------------------------------------
--- mess_universities: Nearby universities of a mess with distance (many-to-many)
--- --------------------------------------------------------------------
-CREATE TABLE mess_universities (
-    mess_id       INT NOT NULL,
-    university_id INT NOT NULL,
-    distance_km   DECIMAL(4,1) NOT NULL,
-
-    CONSTRAINT pk_mess_universities PRIMARY KEY (mess_id, university_id),
-    CONSTRAINT fk_mess_universities_mess FOREIGN KEY (mess_id)
-        REFERENCES messes (mess_id)
-        ON DELETE CASCADE ON UPDATE NO ACTION,
-    CONSTRAINT fk_mess_universities_university FOREIGN KEY (university_id)
-        REFERENCES universities (university_id)
-        ON DELETE CASCADE ON UPDATE NO ACTION,
-    CONSTRAINT chk_mu_dist CHECK (distance_km >= 0)  -- distance cannot be negative
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Nearby universities of a mess with distance (many-to-many)';
+    CONSTRAINT chk_mess_meal CHECK (has_meal = 1 OR meal_cost_monthly IS NULL),
+    CONSTRAINT chk_mess_meal_cost CHECK (meal_cost_monthly IS NULL OR meal_cost_monthly >= 0),
+    CONSTRAINT chk_mess_advance CHECK (advance_amount >= 0),
+    CONSTRAINT chk_mess_lat CHECK (latitude BETWEEN -90 AND 90),
+    CONSTRAINT chk_mess_lng CHECK (longitude BETWEEN -180 AND 180)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Mess details with facilities and nearby universities JSON';
 
 -- --------------------------------------------------------------------
 -- rooms: Rooms inside a mess
@@ -225,147 +151,100 @@ CREATE TABLE rooms (
     is_active         BOOLEAN NOT NULL DEFAULT 1,  -- 0 = soft delete
 
     CONSTRAINT pk_rooms PRIMARY KEY (room_id),
-    CONSTRAINT uq_room_no UNIQUE (mess_id, room_no),  -- no duplicate room number inside one mess
+    CONSTRAINT uq_room_no UNIQUE (mess_id, room_no),
     CONSTRAINT fk_rooms_mess FOREIGN KEY (mess_id)
         REFERENCES messes (mess_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Rooms inside a mess';
 
 -- --------------------------------------------------------------------
--- seats: Seats inside a room, rent is set per seat
+-- seats: Seats inside a room, with rent change history in JSON
 -- --------------------------------------------------------------------
 CREATE TABLE seats (
     seat_id      INT NOT NULL AUTO_INCREMENT,
     room_id      INT NOT NULL,
     seat_label   VARCHAR(10) NOT NULL,
     monthly_rent DECIMAL(10,2) NOT NULL,
-    status       ENUM('available','booked','inactive') NOT NULL DEFAULT 'available',  -- inactive = soft delete
+    status       ENUM('available','booked','inactive') NOT NULL DEFAULT 'available',
+    rent_history JSON NOT NULL DEFAULT (JSON_ARRAY()),  -- [{"old_rent": ..., "new_rent": ..., "changed_at": "..."}]
 
     CONSTRAINT pk_seats PRIMARY KEY (seat_id),
-    CONSTRAINT uq_seat_label UNIQUE (room_id, seat_label),  -- no duplicate seat label inside one room
+    CONSTRAINT uq_seat_label UNIQUE (room_id, seat_label),
     CONSTRAINT fk_seats_room FOREIGN KEY (room_id)
         REFERENCES rooms (room_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_seat_rent CHECK (monthly_rent > 0)  -- rent must be positive
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Seats inside a room, rent is set per seat';
-
--- --------------------------------------------------------------------
--- seat_rent_log: History of seat rent changes (filled by a trigger)
--- --------------------------------------------------------------------
-CREATE TABLE seat_rent_log (
-    log_id     INT NOT NULL AUTO_INCREMENT,
-    seat_id    INT NOT NULL,
-    old_rent   DECIMAL(10,2) NOT NULL,
-    new_rent   DECIMAL(10,2) NOT NULL,
-    changed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT pk_seat_rent_log PRIMARY KEY (log_id),
-    CONSTRAINT fk_seat_rent_log_seat FOREIGN KEY (seat_id)
-        REFERENCES seats (seat_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_log_diff CHECK (old_rent <> new_rent)  -- old and new rent must differ
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'History of seat rent changes (filled by a trigger)';
+    CONSTRAINT chk_seat_rent CHECK (monthly_rent > 0)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Seats inside a room with rent history';
 
 
 -- >>>>>>>>>> schema/03_newsfeed_and_social.sql
 -- ====================================================================
--- Mess Finder database - Newsfeed and social (posts, comments, interests)
--- Tables: vacancy_posts, post_seats, seat_wanted_posts, post_comments, interests
--- Run the files in this folder in number order.
+-- Mess Finder database - Newsfeed and social (posts, post_comments, interests)
+-- Merged: vacancy_posts + post_seats + seat_wanted_posts -> posts
 -- ====================================================================
 USE mess_finder;
 
 -- --------------------------------------------------------------------
--- vacancy_posts: Vacancy posts made by managers
+-- posts: Both vacancy posts (manager) and seat-wanted posts (student)
 -- --------------------------------------------------------------------
-CREATE TABLE vacancy_posts (
-    post_id        INT NOT NULL AUTO_INCREMENT,
-    mess_id        INT NOT NULL,
-    title          VARCHAR(150) NOT NULL,
-    description    TEXT,
-    available_from DATE NOT NULL,
-    status         ENUM('open','closed','expired','removed') NOT NULL DEFAULT 'open',  -- removed = taken down by admin
-    created_at     TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT pk_vacancy_posts PRIMARY KEY (post_id),
-    CONSTRAINT uq_post_mess UNIQUE (post_id, mess_id),  -- lets interests point at (post_id, mess_id)
-    CONSTRAINT fk_vacancy_posts_mess FOREIGN KEY (mess_id)
-        REFERENCES messes (mess_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Vacancy posts made by managers';
-
--- --------------------------------------------------------------------
--- post_seats: Seats advertised in a vacancy post (many-to-many)
--- --------------------------------------------------------------------
-CREATE TABLE post_seats (
-    post_id INT NOT NULL,
-    seat_id INT NOT NULL,
-
-    CONSTRAINT pk_post_seats PRIMARY KEY (post_id, seat_id),
-    CONSTRAINT fk_post_seats_post FOREIGN KEY (post_id)
-        REFERENCES vacancy_posts (post_id)
-        ON DELETE CASCADE ON UPDATE NO ACTION,
-    CONSTRAINT fk_post_seats_seat FOREIGN KEY (seat_id)
-        REFERENCES seats (seat_id)
-        ON DELETE CASCADE ON UPDATE NO ACTION
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Seats advertised in a vacancy post (many-to-many)';
-
--- --------------------------------------------------------------------
--- seat_wanted_posts: Seat wanted posts made by students
--- --------------------------------------------------------------------
-CREATE TABLE seat_wanted_posts (
-    wanted_id     INT NOT NULL AUTO_INCREMENT,
-    student_id    INT NOT NULL,
+CREATE TABLE posts (
+    post_id       INT NOT NULL AUTO_INCREMENT,
+    post_type     ENUM('vacancy','wanted') NOT NULL,
+    mess_id       INT,  -- set for vacancy posts
+    student_id    INT,  -- set for wanted posts
     title         VARCHAR(150) NOT NULL,
     description   TEXT,
-    area_id       INT,  -- preferred area
-    university_id INT,
+    target_date   DATE NOT NULL,  -- available_from (vacancy) or needed_from (wanted)
+    seat_ids      JSON,           -- array of seat_ids advertised in vacancy posts
+    area_id       INT,            -- preferred area (wanted)
+    university_id INT,            -- preferred university (wanted)
     budget_min    DECIMAL(10,2),
     budget_max    DECIMAL(10,2),
-    mess_type     ENUM('boys','girls') NOT NULL,
-    needed_from   DATE NOT NULL,
-    status        ENUM('open','closed','expired','removed') NOT NULL DEFAULT 'open',  -- removed = taken down by admin
+    mess_type     ENUM('boys','girls'),
+    status        ENUM('open','closed','expired','removed') NOT NULL DEFAULT 'open',
     created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT pk_seat_wanted_posts PRIMARY KEY (wanted_id),
-    CONSTRAINT fk_seat_wanted_posts_student FOREIGN KEY (student_id)
-        REFERENCES student_profiles (student_id)
+    CONSTRAINT pk_posts PRIMARY KEY (post_id),
+    KEY idx_posts_type_status_created (post_type, status, created_at),
+    CONSTRAINT fk_posts_mess FOREIGN KEY (mess_id)
+        REFERENCES messes (mess_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_seat_wanted_posts_area FOREIGN KEY (area_id)
-        REFERENCES areas (area_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_seat_wanted_posts_university FOREIGN KEY (university_id)
-        REFERENCES universities (university_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_budget CHECK (budget_min IS NULL OR budget_max IS NULL OR budget_min <= budget_max)  -- minimum budget cannot be above maximum
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Seat wanted posts made by students';
-
--- --------------------------------------------------------------------
--- post_comments: Comments on newsfeed posts, either post type
--- --------------------------------------------------------------------
-CREATE TABLE post_comments (
-    comment_id      INT NOT NULL AUTO_INCREMENT,
-    user_id         INT NOT NULL,  -- student or manager
-    vacancy_post_id INT,
-    wanted_post_id  INT,
-    body            VARCHAR(500) NOT NULL,
-    is_deleted      BOOLEAN NOT NULL DEFAULT 0,  -- 1 = soft delete
-    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT pk_post_comments PRIMARY KEY (comment_id),
-    KEY idx_post_comments_vacancy_post_id_created_at (vacancy_post_id, created_at),
-    KEY idx_post_comments_wanted_post_id_created_at (wanted_post_id, created_at),
-    CONSTRAINT fk_post_comments_user FOREIGN KEY (user_id)
+    CONSTRAINT fk_posts_student FOREIGN KEY (student_id)
         REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_post_comments_vacancy_post FOREIGN KEY (vacancy_post_id)
-        REFERENCES vacancy_posts (post_id)
+    CONSTRAINT fk_posts_area FOREIGN KEY (area_id)
+        REFERENCES locations (location_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_post_comments_wanted_post FOREIGN KEY (wanted_post_id)
-        REFERENCES seat_wanted_posts (wanted_id)
+    CONSTRAINT fk_posts_university FOREIGN KEY (university_id)
+        REFERENCES locations (location_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_one_post CHECK ((vacancy_post_id IS NULL) <> (wanted_post_id IS NULL))  -- a comment belongs to exactly one post
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Comments on newsfeed posts, either post type';
+    CONSTRAINT chk_post_owner CHECK (
+        (post_type = 'vacancy' AND mess_id IS NOT NULL AND student_id IS NULL) OR
+        (post_type = 'wanted'  AND student_id IS NOT NULL AND mess_id IS NULL AND mess_type IS NOT NULL)
+    ),
+    CONSTRAINT chk_budget CHECK (budget_min IS NULL OR budget_max IS NULL OR budget_min <= budget_max)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Vacancy posts and seat-wanted posts';
+
+-- --------------------------------------------------------------------
+-- post_comments: Comments on any newsfeed post
+-- --------------------------------------------------------------------
+CREATE TABLE post_comments (
+    comment_id INT NOT NULL AUTO_INCREMENT,
+    post_id    INT NOT NULL,
+    user_id    INT NOT NULL,
+    body       VARCHAR(500) NOT NULL,
+    is_deleted BOOLEAN NOT NULL DEFAULT 0,  -- 1 = soft delete
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT pk_post_comments PRIMARY KEY (comment_id),
+    KEY idx_post_comments_post_created (post_id, created_at),
+    CONSTRAINT fk_post_comments_post FOREIGN KEY (post_id)
+        REFERENCES posts (post_id)
+        ON DELETE RESTRICT ON UPDATE NO ACTION,
+    CONSTRAINT fk_post_comments_user FOREIGN KEY (user_id)
+        REFERENCES users (user_id)
+        ON DELETE RESTRICT ON UPDATE NO ACTION
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Comments on newsfeed posts';
 
 -- --------------------------------------------------------------------
 -- interests: Messes a student marked as Interested
@@ -373,19 +252,19 @@ CREATE TABLE post_comments (
 CREATE TABLE interests (
     student_id INT NOT NULL,
     mess_id    INT NOT NULL,
-    post_id    INT,  -- post the student pressed Interested on (optional)
+    post_id    INT,  -- vacancy post the student pressed Interested on (optional)
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT pk_interests PRIMARY KEY (student_id, mess_id),
     CONSTRAINT fk_interests_student FOREIGN KEY (student_id)
-        REFERENCES student_profiles (student_id)
+        REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_interests_mess FOREIGN KEY (mess_id)
         REFERENCES messes (mess_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_interests_post FOREIGN KEY (post_id, mess_id)
-        REFERENCES vacancy_posts (post_id, mess_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION  -- post must belong to the same mess, skipped when post_id is NULL
+    CONSTRAINT fk_interests_post FOREIGN KEY (post_id)
+        REFERENCES posts (post_id)
+        ON DELETE RESTRICT ON UPDATE NO ACTION
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Messes a student marked as Interested';
 
 
@@ -393,12 +272,11 @@ CREATE TABLE interests (
 -- ====================================================================
 -- Mess Finder database - Members, monthly rent and payments
 -- Tables: mess_members, rent_dues, payments
--- Run the files in this folder in number order.
 -- ====================================================================
 USE mess_finder;
 
 -- --------------------------------------------------------------------
--- mess_members: People living (or who lived) in a seat, replaces booking
+-- mess_members: People living (or who lived) in a seat
 -- --------------------------------------------------------------------
 CREATE TABLE mess_members (
     member_id         INT NOT NULL AUTO_INCREMENT,
@@ -408,13 +286,13 @@ CREATE TABLE mess_members (
     phone             VARCHAR(20) NOT NULL,
     gender            ENUM('male','female') NOT NULL,
     occupation        VARCHAR(100),
-    monthly_rent      DECIMAL(10,2) NOT NULL,  -- rent agreed at joining (a snapshot)
-    advance_amount    DECIMAL(10,2) NOT NULL DEFAULT 0,  -- agreed advance, real money goes in payments
+    monthly_rent      DECIMAL(10,2) NOT NULL,
+    advance_amount    DECIMAL(10,2) NOT NULL DEFAULT 0,
     join_date         DATE NOT NULL,
     leave_date        DATE,
     status            ENUM('active','left') NOT NULL DEFAULT 'active',
-    active_seat_id    INT GENERATED ALWAYS AS (IF(status = 'active', seat_id, NULL)) STORED,  -- seat id while active, else NULL
-    active_student_id INT GENERATED ALWAYS AS (IF(status = 'active', student_id, NULL)) STORED,  -- student id while active, else NULL
+    active_seat_id    INT GENERATED ALWAYS AS (IF(status = 'active', seat_id, NULL)) STORED,
+    active_student_id INT GENERATED ALWAYS AS (IF(status = 'active', student_id, NULL)) STORED,
     created_at        TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT pk_mess_members PRIMARY KEY (member_id),
@@ -424,34 +302,37 @@ CREATE TABLE mess_members (
         REFERENCES seats (seat_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_mess_members_student FOREIGN KEY (student_id)
-        REFERENCES student_profiles (student_id)
+        REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_member_rent CHECK (monthly_rent > 0),  -- rent must be positive
-    CONSTRAINT chk_member_adv CHECK (advance_amount >= 0),  -- advance cannot be negative
-    CONSTRAINT chk_member_leave CHECK ((status = 'active' AND leave_date IS NULL) OR (status = 'left' AND leave_date IS NOT NULL AND leave_date >= join_date))  -- active: no leave date; left: leave date on or after join date
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'People living (or who lived) in a seat, replaces booking';
+    CONSTRAINT chk_member_rent CHECK (monthly_rent > 0),
+    CONSTRAINT chk_member_adv CHECK (advance_amount >= 0),
+    CONSTRAINT chk_member_leave CHECK (
+        (status = 'active' AND leave_date IS NULL) OR
+        (status = 'left' AND leave_date IS NOT NULL AND leave_date >= join_date)
+    )
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'People living (or who lived) in a seat';
 
 -- --------------------------------------------------------------------
--- rent_dues: Monthly rent due for each member (created by an event)
+-- rent_dues: Monthly rent due for each member
 -- --------------------------------------------------------------------
 CREATE TABLE rent_dues (
     due_id    INT NOT NULL AUTO_INCREMENT,
     member_id INT NOT NULL,
-    due_month DATE NOT NULL,  -- first day of the month
+    due_month DATE NOT NULL,
     amount    DECIMAL(10,2) NOT NULL,
-    due_date  DATE NOT NULL,  -- last day to pay
+    due_date  DATE NOT NULL,
     status    ENUM('due','partial','paid','overdue') NOT NULL DEFAULT 'due',
 
     CONSTRAINT pk_rent_dues PRIMARY KEY (due_id),
-    CONSTRAINT uq_member_month UNIQUE (member_id, due_month),  -- one due per member per month
-    CONSTRAINT uq_due_member UNIQUE (due_id, member_id),  -- lets payments point at (due_id, member_id)
+    CONSTRAINT uq_member_month UNIQUE (member_id, due_month),
+    CONSTRAINT uq_due_member UNIQUE (due_id, member_id),
     CONSTRAINT fk_rent_dues_member FOREIGN KEY (member_id)
         REFERENCES mess_members (member_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_due_month CHECK (DAY(due_month) = 1),  -- due month is always the 1st
-    CONSTRAINT chk_due_amount CHECK (amount > 0),  -- amount must be positive
-    CONSTRAINT chk_due_date CHECK (due_date >= due_month)  -- deadline is not before the month starts
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Monthly rent due for each member (created by an event)';
+    CONSTRAINT chk_due_month CHECK (DAY(due_month) = 1),
+    CONSTRAINT chk_due_amount CHECK (amount > 0),
+    CONSTRAINT chk_due_date CHECK (due_date >= due_month)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Monthly rent due for each member';
 
 -- --------------------------------------------------------------------
 -- payments: Money received from members, advance or monthly
@@ -471,17 +352,16 @@ CREATE TABLE payments (
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_payments_due FOREIGN KEY (due_id, member_id)
         REFERENCES rent_dues (due_id, member_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,  -- a payment can only settle its own member's due
-    CONSTRAINT chk_pay_amount CHECK (amount > 0),  -- amount must be positive
-    CONSTRAINT chk_pay_due CHECK ((payment_type = 'monthly') = (due_id IS NOT NULL))  -- monthly payments need a due, advance payments must not have one
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Money received from members, advance or monthly';
+        ON DELETE RESTRICT ON UPDATE NO ACTION,
+    CONSTRAINT chk_pay_amount CHECK (amount > 0),
+    CONSTRAINT chk_pay_due CHECK ((payment_type = 'monthly') = (due_id IS NOT NULL))
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Money received from members';
 
 
 -- >>>>>>>>>> schema/05_reviews_visits_and_chat.sql
 -- ====================================================================
--- Mess Finder database - Reviews, visit requests and chat
--- Tables: reviews, visit_requests, conversations, messages
--- Run the files in this folder in number order.
+-- Mess Finder database - Reviews, visit requests and chat messages
+-- Merged: conversations + messages -> messages
 -- ====================================================================
 USE mess_finder;
 
@@ -492,7 +372,7 @@ CREATE TABLE reviews (
     review_id          INT NOT NULL AUTO_INCREMENT,
     mess_id            INT NOT NULL,
     student_id         INT NOT NULL,
-    rating             TINYINT NOT NULL,  -- overall rating
+    rating             TINYINT NOT NULL,
     cleanliness_rating TINYINT,
     safety_rating      TINYINT,
     food_rating        TINYINT,
@@ -502,19 +382,19 @@ CREATE TABLE reviews (
     created_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT pk_reviews PRIMARY KEY (review_id),
-    CONSTRAINT uq_review UNIQUE (mess_id, student_id),  -- one review per student per mess
+    CONSTRAINT uq_review UNIQUE (mess_id, student_id),
     CONSTRAINT fk_reviews_mess FOREIGN KEY (mess_id)
         REFERENCES messes (mess_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_reviews_student FOREIGN KEY (student_id)
-        REFERENCES student_profiles (student_id)
+        REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_rating CHECK (rating BETWEEN 1 AND 5),  -- rating from 1 to 5
-    CONSTRAINT chk_rating_clean CHECK (cleanliness_rating IS NULL OR cleanliness_rating BETWEEN 1 AND 5),  -- rating from 1 to 5
-    CONSTRAINT chk_rating_safe CHECK (safety_rating IS NULL OR safety_rating BETWEEN 1 AND 5),  -- rating from 1 to 5
-    CONSTRAINT chk_rating_food CHECK (food_rating IS NULL OR food_rating BETWEEN 1 AND 5),  -- rating from 1 to 5
-    CONSTRAINT chk_reply_pair CHECK ((manager_reply IS NULL) = (replied_at IS NULL))  -- reply text and reply time go together
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Reviews by current or ex members, with manager reply';
+    CONSTRAINT chk_rating CHECK (rating BETWEEN 1 AND 5),
+    CONSTRAINT chk_rating_clean CHECK (cleanliness_rating IS NULL OR cleanliness_rating BETWEEN 1 AND 5),
+    CONSTRAINT chk_rating_safe CHECK (safety_rating IS NULL OR safety_rating BETWEEN 1 AND 5),
+    CONSTRAINT chk_rating_food CHECK (food_rating IS NULL OR food_rating BETWEEN 1 AND 5),
+    CONSTRAINT chk_reply_pair CHECK ((manager_reply IS NULL) = (replied_at IS NULL))
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Reviews by current or ex members';
 
 -- --------------------------------------------------------------------
 -- visit_requests: Requests from students to visit a mess
@@ -530,7 +410,7 @@ CREATE TABLE visit_requests (
 
     CONSTRAINT pk_visit_requests PRIMARY KEY (visit_id),
     CONSTRAINT fk_visit_requests_student FOREIGN KEY (student_id)
-        REFERENCES student_profiles (student_id)
+        REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_visit_requests_mess FOREIGN KEY (mess_id)
         REFERENCES messes (mess_id)
@@ -538,308 +418,218 @@ CREATE TABLE visit_requests (
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Requests from students to visit a mess';
 
 -- --------------------------------------------------------------------
--- conversations: One chat thread per student and mess
--- --------------------------------------------------------------------
-CREATE TABLE conversations (
-    conversation_id INT NOT NULL AUTO_INCREMENT,
-    mess_id         INT NOT NULL,
-    student_id      INT NOT NULL,
-    last_message_at TIMESTAMP,  -- kept up to date by a trigger
-    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT pk_conversations PRIMARY KEY (conversation_id),
-    CONSTRAINT uq_conversation UNIQUE (mess_id, student_id),  -- one chat thread per student per mess
-    CONSTRAINT fk_conversations_mess FOREIGN KEY (mess_id)
-        REFERENCES messes (mess_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_conversations_student FOREIGN KEY (student_id)
-        REFERENCES student_profiles (student_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'One chat thread per student and mess';
-
--- --------------------------------------------------------------------
--- messages: Chat messages
+-- messages: Chat messages between a student and a mess manager
 -- --------------------------------------------------------------------
 CREATE TABLE messages (
-    message_id      INT NOT NULL AUTO_INCREMENT,
-    conversation_id INT NOT NULL,
-    sender_id       INT NOT NULL,
-    body            VARCHAR(1000) NOT NULL,
-    is_read         BOOLEAN NOT NULL DEFAULT 0,
-    sent_at         TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    message_id INT NOT NULL AUTO_INCREMENT,
+    mess_id    INT NOT NULL,
+    student_id INT NOT NULL,
+    sender_id  INT NOT NULL,
+    body       VARCHAR(1000) NOT NULL,
+    is_read    BOOLEAN NOT NULL DEFAULT 0,
+    sent_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT pk_messages PRIMARY KEY (message_id),
-    KEY idx_messages_conversation_id_sent_at (conversation_id, sent_at),
-    CONSTRAINT fk_messages_conversation FOREIGN KEY (conversation_id)
-        REFERENCES conversations (conversation_id)
+    KEY idx_messages_thread_sent (mess_id, student_id, sent_at),
+    CONSTRAINT fk_messages_mess FOREIGN KEY (mess_id)
+        REFERENCES messes (mess_id)
+        ON DELETE RESTRICT ON UPDATE NO ACTION,
+    CONSTRAINT fk_messages_student FOREIGN KEY (student_id)
+        REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
     CONSTRAINT fk_messages_sender FOREIGN KEY (sender_id)
         REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_msg_body CHECK (CHAR_LENGTH(TRIM(body)) > 0)  -- no empty messages
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Chat messages';
+    CONSTRAINT chk_msg_body CHECK (CHAR_LENGTH(TRIM(body)) > 0)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Chat messages per student and mess';
 
 
 -- >>>>>>>>>> schema/06_admin_and_notifications.sql
 -- ====================================================================
--- Mess Finder database - Complaints and notifications
--- Tables: complaints, notifications
--- Run the files in this folder in number order.
+-- Mess Finder database - Alerts (complaints and notifications)
+-- Merged: complaints + notifications -> alerts
 -- ====================================================================
 USE mess_finder;
 
 -- --------------------------------------------------------------------
--- complaints: Complaints filed by users
+-- alerts: Complaints filed by users and notifications shown to users
 -- --------------------------------------------------------------------
-CREATE TABLE complaints (
-    complaint_id    INT NOT NULL AUTO_INCREMENT,
-    complainant_id  INT NOT NULL,  -- who filed it
-    against_user_id INT,
-    mess_id         INT,
-    subject         VARCHAR(150) NOT NULL,
-    description     TEXT NOT NULL,
-    status          ENUM('open','in_review','resolved','dismissed') NOT NULL DEFAULT 'open',
+CREATE TABLE alerts (
+    alert_id        INT NOT NULL AUTO_INCREMENT,
+    alert_type      ENUM('complaint','notification') NOT NULL,
+    user_id         INT NOT NULL,  -- complainant (complaint) or recipient (notification)
+    against_user_id INT,           -- target user (complaint)
+    mess_id         INT,           -- target mess (complaint)
+    subject         VARCHAR(150),  -- complaint subject
+    body            TEXT NOT NULL, -- complaint description or notification message
+    status          ENUM('open','in_review','resolved','dismissed'),  -- complaint status
     admin_note      VARCHAR(255),
+    is_read         BOOLEAN NOT NULL DEFAULT 0,  -- notification read state
     created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     resolved_at     TIMESTAMP,
 
-    CONSTRAINT pk_complaints PRIMARY KEY (complaint_id),
-    CONSTRAINT fk_complaints_complainant FOREIGN KEY (complainant_id)
+    CONSTRAINT pk_alerts PRIMARY KEY (alert_id),
+    KEY idx_alerts_user_type_read (user_id, alert_type, is_read, created_at),
+    CONSTRAINT fk_alerts_user FOREIGN KEY (user_id)
         REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_complaints_against_user FOREIGN KEY (against_user_id)
+    CONSTRAINT fk_alerts_against_user FOREIGN KEY (against_user_id)
         REFERENCES users (user_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT fk_complaints_mess FOREIGN KEY (mess_id)
+    CONSTRAINT fk_alerts_mess FOREIGN KEY (mess_id)
         REFERENCES messes (mess_id)
         ON DELETE RESTRICT ON UPDATE NO ACTION,
-    CONSTRAINT chk_comp_target CHECK (against_user_id IS NOT NULL OR mess_id IS NOT NULL),  -- a complaint is about a user or a mess
-    CONSTRAINT chk_comp_self CHECK (against_user_id IS NULL OR against_user_id <> complainant_id),  -- cannot complain about yourself
-    CONSTRAINT chk_comp_resolved CHECK ((status IN ('resolved','dismissed')) = (resolved_at IS NOT NULL))  -- resolved_at only for resolved or dismissed complaints
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Complaints filed by users';
-
--- --------------------------------------------------------------------
--- notifications: Notifications shown to users
--- --------------------------------------------------------------------
-CREATE TABLE notifications (
-    notification_id INT NOT NULL AUTO_INCREMENT,
-    user_id         INT NOT NULL,
-    message         VARCHAR(255) NOT NULL,
-    is_read         BOOLEAN NOT NULL DEFAULT 0,
-    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT pk_notifications PRIMARY KEY (notification_id),
-    KEY idx_notifications_user_id_is_read_created_at (user_id, is_read, created_at),
-    CONSTRAINT fk_notifications_user FOREIGN KEY (user_id)
-        REFERENCES users (user_id)
-        ON DELETE RESTRICT ON UPDATE NO ACTION
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Notifications shown to users';
+    CONSTRAINT chk_alert_complaint CHECK (
+        alert_type = 'notification' OR (
+            subject IS NOT NULL AND status IS NOT NULL AND
+            (against_user_id IS NOT NULL OR mess_id IS NOT NULL) AND
+            (against_user_id IS NULL OR against_user_id <> user_id) AND
+            ((status IN ('resolved','dismissed')) = (resolved_at IS NOT NULL))
+        )
+    )
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = 'Complaints and user notifications';
 
 
 -- >>>>>>>>>> seed/01_reference_data.sql
 -- ====================================================================
--- Mess Finder demo data - Reference data
--- Tables: areas, universities, facilities
--- University coordinates are approximate, good enough for the nearby search demo.
--- Run after the schema files. Load the seed files in number order.
+-- Mess Finder demo data - Reference data (locations: areas + universities)
+-- Areas: location_id 1..9, Universities: location_id 10..18
 -- ====================================================================
 USE mess_finder;
 
--- Areas
-INSERT INTO areas (area_id, area_name) VALUES
-    (1, 'Mirpur'),
-    (2, 'Dhanmondi'),
-    (3, 'Mohammadpur'),
-    (4, 'Uttara'),
-    (5, 'Bashundhara'),
-    (6, 'Badda'),
-    (7, 'Farmgate'),
-    (8, 'Shahbag'),
-    (9, 'Aftabnagar');
+-- Areas (1..9)
+INSERT INTO locations (location_id, location_type, name, city) VALUES
+    (1, 'area', 'Mirpur', 'Dhaka'),
+    (2, 'area', 'Dhanmondi', 'Dhaka'),
+    (3, 'area', 'Mohammadpur', 'Dhaka'),
+    (4, 'area', 'Uttara', 'Dhaka'),
+    (5, 'area', 'Bashundhara', 'Dhaka'),
+    (6, 'area', 'Badda', 'Dhaka'),
+    (7, 'area', 'Farmgate', 'Dhaka'),
+    (8, 'area', 'Shahbag', 'Dhaka'),
+    (9, 'area', 'Aftabnagar', 'Dhaka');
 
--- Universities
-INSERT INTO universities (university_id, name, short_name, area_id, latitude, longitude) VALUES
-    (1, 'Bangladesh University of Engineering and Technology', 'BUET', 8, 23.7265, 90.3926),
-    (2, 'University of Dhaka', 'DU', 8, 23.7336, 90.3925),
-    (3, 'North South University', 'NSU', 5, 23.815, 90.4252),
-    (4, 'BRAC University', 'BracU', 6, 23.7806, 90.4075),
-    (5, 'East West University', 'EWU', 9, 23.7689, 90.4258),
-    (6, 'United International University', 'UIU', 6, 23.8045, 90.4219),
-    (7, 'Independent University, Bangladesh', 'IUB', 5, 23.8138, 90.4243),
-    (8, 'American International University-Bangladesh', 'AIUB', 4, 23.828, 90.419),
-    (9, 'Daffodil International University', 'DIU', 2, 23.751, 90.3735);
-
--- Facilities
-INSERT INTO facilities (facility_id, facility_name) VALUES
-    (1, 'WiFi'),
-    (2, 'Gas supply'),
-    (3, 'Generator backup'),
-    (4, 'Lift'),
-    (5, 'Filtered water'),
-    (6, 'CCTV'),
-    (7, 'Security guard'),
-    (8, 'Washing machine'),
-    (9, 'Rooftop access'),
-    (10, 'Study table');
+-- Universities (10..18)
+INSERT INTO locations (location_id, location_type, name, short_name, parent_area_id, latitude, longitude) VALUES
+    (10, 'university', 'Bangladesh University of Engineering and Technology', 'BUET', 8, 23.7265, 90.3926),
+    (11, 'university', 'University of Dhaka', 'DU', 8, 23.7336, 90.3925),
+    (12, 'university', 'North South University', 'NSU', 5, 23.8150, 90.4252),
+    (13, 'university', 'BRAC University', 'BracU', 6, 23.7806, 90.4075),
+    (14, 'university', 'East West University', 'EWU', 9, 23.7689, 90.4258),
+    (15, 'university', 'United International University', 'UIU', 6, 23.8045, 90.4219),
+    (16, 'university', 'Independent University, Bangladesh', 'IUB', 5, 23.8138, 90.4243),
+    (17, 'university', 'American International University-Bangladesh', 'AIUB', 4, 23.8280, 90.4190),
+    (18, 'university', 'Daffodil International University', 'DIU', 2, 23.7510, 90.3735);
 
 
 -- >>>>>>>>>> seed/02_users_and_profiles.sql
 -- ====================================================================
--- Mess Finder demo data - Users and profiles
--- Tables: users, student_profiles, manager_profiles
--- Every demo account uses the same password, see database/README.md.
+-- Mess Finder demo data - Users (students, managers, admin in one table)
 -- Admin: id 1. Managers: ids 2-7. Students: ids 8-31 (id 31 is blocked).
--- Run after the schema files. Load the seed files in number order.
 -- ====================================================================
 USE mess_finder;
 
--- All accounts
-INSERT INTO users (user_id, full_name, email, phone, password_hash, role, is_active, created_at) VALUES
-    (1, 'System Admin', 'admin@example.com', '01900000001', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'admin', 1, '2026-01-01 09:00:00'),
-    (2, 'Abdur Rahman', 'abdur.rahman@example.com', '01811000002', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-04 10:00:00'),
-    (3, 'Kamal Hossain', 'kamal.hossain@example.com', '01811000003', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-05 10:00:00'),
-    (4, 'Shirin Akter', 'shirin.akter@example.com', '01811000004', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-06 10:00:00'),
-    (5, 'Jahid Hasan', 'jahid.hasan@example.com', '01811000005', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-07 10:00:00'),
-    (6, 'Nasrin Sultana', 'nasrin.sultana@example.com', '01811000006', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-08 10:00:00'),
-    (7, 'Mizanur Rahman', 'mizanur.rahman@example.com', '01811000007', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-09 10:00:00'),
-    (8, 'Rafiul Islam', 'rafiul.islam@example.com', '01711000008', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-09-13 11:00:00'),
-    (9, 'Sumon Ahmed', 'sumon.ahmed@example.com', '01711000009', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-01-14 11:00:00'),
-    (10, 'Tanvir Hasan', 'tanvir.hasan@example.com', '01711000010', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-02-15 11:00:00'),
-    (11, 'Imran Hossain', 'imran.hossain@example.com', '01711000011', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-03-16 11:00:00'),
-    (12, 'Faisal Karim', 'faisal.karim@example.com', '01711000012', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-04-17 11:00:00'),
-    (13, 'Nayeem Uddin', 'nayeem.uddin@example.com', '01711000013', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-05-18 11:00:00'),
-    (14, 'Arif Mahmud', 'arif.mahmud@example.com', '01711000014', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-06-19 11:00:00'),
-    (15, 'Shakib Rahman', 'shakib.rahman@example.com', '01711000015', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-07-20 11:00:00'),
-    (16, 'Mehedi Hasan', 'mehedi.hasan@example.com', '01711000016', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-08-21 11:00:00'),
-    (17, 'Rakib Hossain', 'rakib.hossain@example.com', '01711000017', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-09-22 11:00:00'),
-    (18, 'Sabbir Ahmed', 'sabbir.ahmed@example.com', '01711000018', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-01-23 11:00:00'),
-    (19, 'Zahid Hasan', 'zahid.hasan@example.com', '01711000019', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-02-24 11:00:00'),
-    (20, 'Habib Khan', 'habib.khan@example.com', '01711000020', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-03-05 11:00:00'),
-    (21, 'Ashik Mia', 'ashik.mia@example.com', '01711000021', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-04-06 11:00:00'),
-    (22, 'Nila Akter', 'nila.akter@example.com', '01711000022', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-05-07 11:00:00'),
-    (23, 'Tania Rahman', 'tania.rahman@example.com', '01711000023', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-06-08 11:00:00'),
-    (24, 'Mim Sultana', 'mim.sultana@example.com', '01711000024', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-07-09 11:00:00'),
-    (25, 'Farhana Yeasmin', 'farhana.yeasmin@example.com', '01711000025', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-08-10 11:00:00'),
-    (26, 'Sadia Islam', 'sadia.islam@example.com', '01711000026', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-09-11 11:00:00'),
-    (27, 'Lamia Chowdhury', 'lamia.chowdhury@example.com', '01711000027', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-01-12 11:00:00'),
-    (28, 'Rafsan Jani', 'rafsan.jani@example.com', '01711000028', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-02-13 11:00:00'),
-    (29, 'Anika Tabassum', 'anika.tabassum@example.com', '01711000029', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-03-14 11:00:00'),
-    (30, 'Tasnim Hossain', 'tasnim.hossain@example.com', '01711000030', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-04-15 11:00:00'),
-    (31, 'Kabir Hossain', 'kabir.hossain@example.com', '01711000031', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 0, '2026-05-16 11:00:00');
-
--- Student details (student_id is the same number as user_id)
-INSERT INTO student_profiles (student_id, university_id, student_roll, department, gender) VALUES
-    (8, 1, '2105031', 'CSE', 'male'),
-    (9, 2, '21-03-114', 'Economics', 'male'),
-    (10, 3, '2121456642', 'BBA', 'male'),
-    (11, 4, '21101234', 'CSE', 'male'),
-    (12, 5, '2021-1-60-045', 'EEE', 'male'),
-    (13, 6, '011211023', 'CSE', 'male'),
-    (14, 7, '2120098', 'BBA', 'male'),
-    (15, 8, '21-44912-1', 'CSE', 'male'),
-    (16, 2, '20-04-088', 'Law', 'male'),
-    (17, 1, '2106077', 'EEE', 'male'),
-    (18, 3, '2031290642', 'CSE', 'male'),
-    (19, 9, '212-35-3055', 'SWE', 'male'),
-    (20, 4, '20201188', 'Architecture', 'male'),
-    (21, 5, '2022-1-70-019', 'Pharmacy', 'male'),
-    (22, 2, '21-02-051', 'English', 'female'),
-    (23, 3, '2111899642', 'BBA', 'female'),
-    (24, 4, '21301456', 'CSE', 'female'),
-    (25, 5, '2021-1-10-073', 'Economics', 'female'),
-    (26, 6, '111221087', 'BBA', 'female'),
-    (27, 2, '21-05-132', 'Sociology', 'female'),
-    (28, 2, '22-03-210', 'Political Science', 'male'),
-    (29, 4, '22201345', 'CSE', 'female'),
-    (30, 3, '2211678642', 'BBA', 'male'),
-    (31, 6, '011221040', 'EEE', 'male');
-
--- Manager details
-INSERT INTO manager_profiles (manager_id, nid_no, address, is_verified) VALUES
-    (2, '19780412345678901', 'House 12, Road 3, Section 10, Mirpur, Dhaka', 1),
-    (3, '19750830123456789', 'House 45, Road 8/A, Dhanmondi, Dhaka', 1),
-    (4, '19820219876543210', 'House 7, Road 2, Block C, Mohammadpur, Dhaka', 1),
-    (5, '19880705543210987', 'Plot 18, Block D, Bashundhara R/A, Dhaka', 1),
-    (6, '19800926112233445', 'House 22, Road 14, Sector 6, Uttara, Dhaka', 1),
-    (7, '19860314998877665', 'House 9, Link Road, Badda, Dhaka', 0);
+INSERT INTO users (
+    user_id, full_name, email, phone, password_hash, role, is_active, created_at,
+    university_id, student_roll, department, gender,
+    nid_no, address, is_verified
+) VALUES
+    -- Admin
+    (1, 'System Admin', 'admin@example.com', '01900000001', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'admin', 1, '2026-01-01 09:00:00', NULL, NULL, NULL, NULL, NULL, NULL, 1),
+    -- Managers (2-7)
+    (2, 'Abdur Rahman', 'abdur.rahman@example.com', '01811000002', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-04 10:00:00', NULL, NULL, NULL, NULL, '19780412345678901', 'House 12, Road 3, Section 10, Mirpur, Dhaka', 1),
+    (3, 'Kamal Hossain', 'kamal.hossain@example.com', '01811000003', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-05 10:00:00', NULL, NULL, NULL, NULL, '19750830123456789', 'House 45, Road 8/A, Dhanmondi, Dhaka', 1),
+    (4, 'Shirin Akter', 'shirin.akter@example.com', '01811000004', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-06 10:00:00', NULL, NULL, NULL, NULL, '19820219876543210', 'House 7, Road 2, Block C, Mohammadpur, Dhaka', 1),
+    (5, 'Jahid Hasan', 'jahid.hasan@example.com', '01811000005', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-07 10:00:00', NULL, NULL, NULL, NULL, '19880705543210987', 'Plot 18, Block D, Bashundhara R/A, Dhaka', 1),
+    (6, 'Nasrin Sultana', 'nasrin.sultana@example.com', '01811000006', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-08 10:00:00', NULL, NULL, NULL, NULL, '19800926112233445', 'House 22, Road 14, Sector 6, Uttara, Dhaka', 1),
+    (7, 'Mizanur Rahman', 'mizanur.rahman@example.com', '01811000007', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'manager', 1, '2026-01-09 10:00:00', NULL, NULL, NULL, NULL, '19860314998877665', 'House 9, Link Road, Badda, Dhaka', 0),
+    -- Students (8-31)
+    (8, 'Rafiul Islam', 'rafiul.islam@example.com', '01711000008', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-09-13 11:00:00', 10, '2105031', 'CSE', 'male', NULL, NULL, 0),
+    (9, 'Sumon Ahmed', 'sumon.ahmed@example.com', '01711000009', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-01-14 11:00:00', 11, '21-03-114', 'Economics', 'male', NULL, NULL, 0),
+    (10, 'Tanvir Hasan', 'tanvir.hasan@example.com', '01711000010', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-02-15 11:00:00', 12, '2121456642', 'BBA', 'male', NULL, NULL, 0),
+    (11, 'Imran Hossain', 'imran.hossain@example.com', '01711000011', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-03-16 11:00:00', 13, '21101234', 'CSE', 'male', NULL, NULL, 0),
+    (12, 'Faisal Karim', 'faisal.karim@example.com', '01711000012', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-04-17 11:00:00', 14, '2021-1-60-045', 'EEE', 'male', NULL, NULL, 0),
+    (13, 'Nayeem Uddin', 'nayeem.uddin@example.com', '01711000013', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-05-18 11:00:00', 15, '011211023', 'CSE', 'male', NULL, NULL, 0),
+    (14, 'Arif Mahmud', 'arif.mahmud@example.com', '01711000014', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-06-19 11:00:00', 16, '2120098', 'BBA', 'male', NULL, NULL, 0),
+    (15, 'Shakib Rahman', 'shakib.rahman@example.com', '01711000015', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-07-20 11:00:00', 17, '21-44912-1', 'CSE', 'male', NULL, NULL, 0),
+    (16, 'Mehedi Hasan', 'mehedi.hasan@example.com', '01711000016', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-08-21 11:00:00', 11, '20-04-088', 'Law', 'male', NULL, NULL, 0),
+    (17, 'Rakib Hossain', 'rakib.hossain@example.com', '01711000017', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-09-22 11:00:00', 10, '2106077', 'EEE', 'male', NULL, NULL, 0),
+    (18, 'Sabbir Ahmed', 'sabbir.ahmed@example.com', '01711000018', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-01-23 11:00:00', 12, '2031290642', 'CSE', 'male', NULL, NULL, 0),
+    (19, 'Zahid Hasan', 'zahid.hasan@example.com', '01711000019', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-02-24 11:00:00', 18, '212-35-3055', 'SWE', 'male', NULL, NULL, 0),
+    (20, 'Habib Khan', 'habib.khan@example.com', '01711000020', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-03-05 11:00:00', 13, '20201188', 'Architecture', 'male', NULL, NULL, 0),
+    (21, 'Ashik Mia', 'ashik.mia@example.com', '01711000021', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-04-06 11:00:00', 14, '2022-1-70-019', 'Pharmacy', 'male', NULL, NULL, 0),
+    (22, 'Nila Akter', 'nila.akter@example.com', '01711000022', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-05-07 11:00:00', 11, '21-02-051', 'English', 'female', NULL, NULL, 0),
+    (23, 'Tania Rahman', 'tania.rahman@example.com', '01711000023', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-06-08 11:00:00', 12, '2111899642', 'BBA', 'female', NULL, NULL, 0),
+    (24, 'Mim Sultana', 'mim.sultana@example.com', '01711000024', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-07-09 11:00:00', 13, '21301456', 'CSE', 'female', NULL, NULL, 0),
+    (25, 'Farhana Yeasmin', 'farhana.yeasmin@example.com', '01711000025', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-08-10 11:00:00', 14, '2021-1-10-073', 'Economics', 'female', NULL, NULL, 0),
+    (26, 'Sadia Islam', 'sadia.islam@example.com', '01711000026', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-09-11 11:00:00', 15, '111221087', 'BBA', 'female', NULL, NULL, 0),
+    (27, 'Lamia Chowdhury', 'lamia.chowdhury@example.com', '01711000027', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-01-12 11:00:00', 11, '21-05-132', 'Sociology', 'female', NULL, NULL, 0),
+    (28, 'Rafsan Jani', 'rafsan.jani@example.com', '01711000028', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-02-13 11:00:00', 11, '22-03-210', 'Political Science', 'male', NULL, NULL, 0),
+    (29, 'Anika Tabassum', 'anika.tabassum@example.com', '01711000029', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-03-14 11:00:00', 13, '22201345', 'CSE', 'female', NULL, NULL, 0),
+    (30, 'Tasnim Hossain', 'tasnim.hossain@example.com', '01711000030', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 1, '2026-04-15 11:00:00', 12, '2211678642', 'BBA', 'male', NULL, NULL, 0),
+    (31, 'Kabir Hossain', 'kabir.hossain@example.com', '01711000031', '$2b$10$TUKKVe1KQ7BagaV0/zcD8Om4vnu/c6CoUq..GlBrc9sWKrRHSJ9CC', 'student', 0, '2026-05-16 11:00:00', 15, '011221040', 'EEE', 'male', NULL, NULL, 0);
 
 
 -- >>>>>>>>>> seed/03_messes_rooms_seats.sql
 -- ====================================================================
 -- Mess Finder demo data - Messes, rooms and seats
--- Tables: messes, mess_facilities, mess_universities, rooms, seats, seat_rent_log
--- Seat status matches the members loaded in 05_members_dues_payments.sql.
--- Mess 6 is still pending admin approval, so it has no members or posts.
--- Run after the schema files. Load the seed files in number order.
+-- Facilities, nearby universities, and seat rent history are stored as JSON.
 -- ====================================================================
 USE mess_finder;
 
--- Messes
-INSERT INTO messes (mess_id, manager_id, area_id, mess_name, address, description, mess_type, rules, established_year, contact_phone, contact_whatsapp, has_meal, meal_cost_monthly, utility_included, advance_amount, latitude, longitude, status, created_at) VALUES
-    (1, 2, 1, 'Rahman Boys Mess', 'House 12, Road 3, Section 10, Mirpur, Dhaka', 'A quiet mess for boys in Mirpur 10 with 24 hour water supply. Ten minutes by rickshaw from the Mirpur 10 metro station.', 'boys', 'No smoking inside. Gate closes at 11 pm. Guests are not allowed to stay overnight.', 2019, '8801811000002', '8801811000002', 0, NULL, 0, 3000, 23.8069, 90.3687, 'verified', '2026-01-10 10:00:00'),
-    (2, 3, 2, 'Green Nest Mess', 'House 45, Road 8/A, Dhanmondi, Dhaka', 'Well kept mess in the heart of Dhanmondi, close to Daffodil and a short ride from BUET. Meals are served twice a day.', 'boys', 'Meal tokens must be collected before 9 am. No loud music after 10 pm. Guests only in the lobby.', 2016, '8801811000003', '8801811000003', 1, 2800, 1, 5000, 23.7461, 90.3742, 'verified', '2026-01-12 10:00:00'),
-    (3, 4, 3, 'Shanti Girls Mess', 'House 7, Road 2, Block C, Mohammadpur, Dhaka', 'Safe girls mess in Mohammadpur with a security guard and CCTV. Home-style meals are included in the monthly cost.', 'girls', 'Gate closes at 10 pm. No male visitors beyond the lobby. Phones on silent after midnight.', 2020, '8801811000004', '8801811000004', 1, 2500, 0, 4000, 23.7662, 90.3586, 'verified', '2026-01-14 10:00:00'),
-    (4, 5, 5, 'Campus Corner', 'Plot 18, Block D, Bashundhara R/A, Dhaka', 'Modern mess near North South University and Independent University with fast wifi and a rooftop to study or relax.', 'boys', 'No smoking. Quiet hours from 11 pm to 6 am. Rent is due by the 10th of every month.', 2021, '8801811000005', '8801811000005', 0, NULL, 1, 5000, 23.8121, 90.4268, 'verified', '2026-01-16 10:00:00'),
-    (5, 6, 4, 'Sunrise Ladies Mess', 'House 22, Road 14, Sector 6, Uttara, Dhaka', 'Calm girls mess in Uttara sector 6 with a generator and three meals a day.', 'girls', 'Gate closes at 9:30 pm. Guests need prior approval. Please keep the common areas clean.', 2018, '8801811000006', '8801811000006', 1, 3000, 1, 4000, 23.8759, 90.3795, 'verified', '2026-01-18 10:00:00'),
-    (6, 7, 6, 'Badda Student Home', 'House 9, Link Road, Badda, Dhaka', 'New mess in Badda for students of BRAC, UIU and EWU. Waiting for admin approval.', 'boys', 'Rules will be shared at the time of joining.', 2023, '8801811000007', '8801811000007', 0, NULL, 0, 3000, 23.7805, 90.426, 'pending', '2026-11-17 10:00:00');
+INSERT INTO messes (
+    mess_id, manager_id, area_id, mess_name, address, description, mess_type, rules,
+    established_year, contact_phone, contact_whatsapp, has_meal, meal_cost_monthly,
+    utility_included, advance_amount, latitude, longitude,
+    facilities, nearby_universities, status, created_at
+) VALUES
+    (1, 2, 1, 'Rahman Boys Mess', 'House 12, Road 3, Section 10, Mirpur, Dhaka',
+     'A quiet mess for boys in Mirpur 10 with 24 hour water supply. Ten minutes by rickshaw from the Mirpur 10 metro station.',
+     'boys', 'No smoking inside. Gate closes at 11 pm. Guests are not allowed to stay overnight.',
+     2019, '8801811000002', '8801811000002', 0, NULL, 0, 3000, 23.8069, 90.3687,
+     '[1,2,5,10]',
+     '[{"university_id":10,"distance_km":8.5},{"university_id":11,"distance_km":9.0},{"university_id":13,"distance_km":4.3}]',
+     'verified', '2026-01-10 10:00:00'),
 
--- Facilities of each mess
-INSERT INTO mess_facilities (mess_id, facility_id) VALUES
-    (1, 1),
-    (1, 2),
-    (1, 5),
-    (1, 10),
-    (2, 1),
-    (2, 2),
-    (2, 3),
-    (2, 5),
-    (2, 6),
-    (2, 7),
-    (2, 8),
-    (3, 1),
-    (3, 2),
-    (3, 5),
-    (3, 6),
-    (3, 7),
-    (4, 1),
-    (4, 2),
-    (4, 3),
-    (4, 4),
-    (4, 5),
-    (4, 6),
-    (4, 9),
-    (4, 10),
-    (5, 1),
-    (5, 2),
-    (5, 3),
-    (5, 5),
-    (5, 7),
-    (5, 8),
-    (6, 1),
-    (6, 2),
-    (6, 5);
+    (2, 3, 2, 'Green Nest Mess', 'House 45, Road 8/A, Dhanmondi, Dhaka',
+     'Well kept mess in the heart of Dhanmondi, close to Daffodil and a short ride from BUET. Meals are served twice a day.',
+     'boys', 'Meal tokens must be collected before 9 am. No loud music after 10 pm. Guests only in the lobby.',
+     2016, '8801811000003', '8801811000003', 1, 2800, 1, 5000, 23.7461, 90.3742,
+     '[1,2,3,5,6,7,8]',
+     '[{"university_id":10,"distance_km":2.5},{"university_id":11,"distance_km":3.4},{"university_id":18,"distance_km":0.8},{"university_id":14,"distance_km":6.7}]',
+     'verified', '2026-01-12 10:00:00'),
 
--- Nearby universities with distance in km (approximate)
-INSERT INTO mess_universities (mess_id, university_id, distance_km) VALUES
-    (1, 1, 8.5),
-    (1, 2, 9),
-    (1, 4, 4.3),
-    (2, 1, 2.5),
-    (2, 2, 3.4),
-    (2, 9, 0.8),
-    (2, 5, 6.7),
-    (3, 2, 5),
-    (3, 1, 5.3),
-    (3, 9, 2.9),
-    (4, 3, 0.7),
-    (4, 7, 0.9),
-    (4, 6, 2.8),
-    (4, 5, 4.2),
-    (5, 8, 5.8),
-    (5, 3, 7),
-    (6, 4, 1.1),
-    (6, 6, 3),
-    (6, 5, 1.9);
+    (3, 4, 3, 'Shanti Girls Mess', 'House 7, Road 2, Block C, Mohammadpur, Dhaka',
+     'Safe girls mess in Mohammadpur with a security guard and CCTV. Home-style meals are included in the monthly cost.',
+     'girls', 'Gate closes at 10 pm. No male visitors beyond the lobby. Phones on silent after midnight.',
+     2020, '8801811000004', '8801811000004', 1, 2500, 0, 4000, 23.7662, 90.3586,
+     '[1,2,5,6,7]',
+     '[{"university_id":11,"distance_km":5.0},{"university_id":10,"distance_km":5.3},{"university_id":18,"distance_km":2.9}]',
+     'verified', '2026-01-14 10:00:00'),
+
+    (4, 5, 5, 'Campus Corner', 'Plot 18, Block D, Bashundhara R/A, Dhaka',
+     'Modern mess near North South University and Independent University with fast wifi and a rooftop to study or relax.',
+     'boys', 'No smoking. Quiet hours from 11 pm to 6 am. Rent is due by the 10th of every month.',
+     2021, '8801811000005', '8801811000005', 0, NULL, 1, 5000, 23.8121, 90.4268,
+     '[1,2,3,4,5,6,9,10]',
+     '[{"university_id":12,"distance_km":0.7},{"university_id":16,"distance_km":0.9},{"university_id":15,"distance_km":2.8},{"university_id":14,"distance_km":4.2}]',
+     'verified', '2026-01-16 10:00:00'),
+
+    (5, 6, 4, 'Sunrise Ladies Mess', 'House 22, Road 14, Sector 6, Uttara, Dhaka',
+     'Calm girls mess in Uttara sector 6 with a generator and three meals a day.',
+     'girls', 'Gate closes at 9:30 pm. Guests need prior approval. Please keep the common areas clean.',
+     2018, '8801811000006', '8801811000006', 1, 3000, 1, 4000, 23.8759, 90.3795,
+     '[1,2,3,5,7,8]',
+     '[{"university_id":17,"distance_km":5.8},{"university_id":12,"distance_km":7.0}]',
+     'verified', '2026-01-18 10:00:00'),
+
+    (6, 7, 6, 'Badda Student Home', 'House 9, Link Road, Badda, Dhaka',
+     'New mess in Badda for students of BRAC, UIU and EWU. Waiting for admin approval.',
+     'boys', 'Rules will be shared at the time of joining.',
+     2023, '8801811000007', '8801811000007', 0, NULL, 0, 3000, 23.7805, 90.4260,
+     '[1,2,5]',
+     '[{"university_id":13,"distance_km":1.1},{"university_id":15,"distance_km":3.0},{"university_id":14,"distance_km":1.9}]',
+     'pending', '2026-11-17 10:00:00');
 
 -- Rooms
 INSERT INTO rooms (room_id, mess_id, room_no, floor_no, has_attached_bath, has_balcony, is_active) VALUES
@@ -864,119 +654,97 @@ INSERT INTO rooms (room_id, mess_id, room_no, floor_no, has_attached_bath, has_b
     (19, 6, '101', 1, 0, 0, 1),
     (20, 6, '102', 1, 0, 1, 1);
 
--- Seats (one seat in Green Nest room 2B is inactive)
-INSERT INTO seats (seat_id, room_id, seat_label, monthly_rent, status) VALUES
-    (1, 1, 'A', 3000, 'booked'),
-    (2, 1, 'B', 3000, 'booked'),
-    (3, 1, 'C', 3200, 'booked'),
-    (4, 2, 'A', 3500, 'booked'),
-    (5, 2, 'B', 3500, 'available'),
-    (6, 3, 'A', 3800, 'booked'),
-    (7, 3, 'B', 3800, 'available'),
-    (8, 3, 'C', 3800, 'available'),
-    (9, 4, 'A', 4200, 'available'),
-    (10, 4, 'B', 4200, 'available'),
-    (11, 5, 'A', 5000, 'booked'),
-    (12, 5, 'B', 5000, 'booked'),
-    (13, 6, 'A', 4500, 'booked'),
-    (14, 6, 'B', 4500, 'booked'),
-    (15, 6, 'C', 4500, 'available'),
-    (16, 7, 'A', 5500, 'booked'),
-    (17, 7, 'B', 5500, 'booked'),
-    (18, 7, 'C', 5500, 'available'),
-    (19, 8, 'A', 4800, 'available'),
-    (20, 8, 'B', 4800, 'inactive'),
-    (21, 9, 'A', 4200, 'booked'),
-    (22, 9, 'B', 4200, 'booked'),
-    (23, 9, 'C', 4200, 'available'),
-    (24, 10, 'A', 3800, 'booked'),
-    (25, 10, 'B', 3800, 'booked'),
-    (26, 10, 'C', 3800, 'available'),
-    (27, 11, 'A', 3500, 'booked'),
-    (28, 11, 'B', 3500, 'available'),
-    (29, 12, 'A', 4500, 'booked'),
-    (30, 12, 'B', 4500, 'booked'),
-    (31, 12, 'C', 4500, 'available'),
-    (32, 13, 'A', 4200, 'booked'),
-    (33, 13, 'B', 4200, 'booked'),
-    (34, 13, 'C', 4200, 'booked'),
-    (35, 14, 'A', 5000, 'booked'),
-    (36, 14, 'B', 5000, 'available'),
-    (37, 15, 'A', 4800, 'available'),
-    (38, 15, 'B', 4800, 'available'),
-    (39, 16, 'A', 4500, 'booked'),
-    (40, 16, 'B', 4500, 'booked'),
-    (41, 17, 'A', 4000, 'booked'),
-    (42, 17, 'B', 4000, 'available'),
-    (43, 17, 'C', 4000, 'available'),
-    (44, 18, 'A', 4200, 'available'),
-    (45, 18, 'B', 4200, 'available'),
-    (46, 19, 'A', 3600, 'available'),
-    (47, 19, 'B', 3600, 'available'),
-    (48, 19, 'C', 3600, 'available'),
-    (49, 20, 'A', 3900, 'available'),
-    (50, 20, 'B', 3900, 'available');
-
--- Rent changes (old members keep the rent they joined with)
-INSERT INTO seat_rent_log (seat_id, old_rent, new_rent, changed_at) VALUES
-    (3, 3000, 3200, '2026-10-05 09:00:00'),
-    (6, 3600, 3800, '2026-08-01 09:00:00'),
-    (11, 4800, 5000, '2026-06-15 09:00:00'),
-    (35, 4800, 5000, '2026-09-10 09:00:00');
+-- Seats (with rent_history JSON)
+INSERT INTO seats (seat_id, room_id, seat_label, monthly_rent, status, rent_history) VALUES
+    (1, 1, 'A', 3000, 'booked', '[]'),
+    (2, 1, 'B', 3000, 'booked', '[]'),
+    (3, 1, 'C', 3200, 'booked', '[{"old_rent":3000,"new_rent":3200,"changed_at":"2026-10-05 09:00:00"}]'),
+    (4, 2, 'A', 3500, 'booked', '[]'),
+    (5, 2, 'B', 3500, 'available', '[]'),
+    (6, 3, 'A', 3800, 'booked', '[{"old_rent":3600,"new_rent":3800,"changed_at":"2026-08-01 09:00:00"}]'),
+    (7, 3, 'B', 3800, 'available', '[]'),
+    (8, 3, 'C', 3800, 'available', '[]'),
+    (9, 4, 'A', 4200, 'available', '[]'),
+    (10, 4, 'B', 4200, 'available', '[]'),
+    (11, 5, 'A', 5000, 'booked', '[{"old_rent":4800,"new_rent":5000,"changed_at":"2026-06-15 09:00:00"}]'),
+    (12, 5, 'B', 5000, 'booked', '[]'),
+    (13, 6, 'A', 4500, 'booked', '[]'),
+    (14, 6, 'B', 4500, 'booked', '[]'),
+    (15, 6, 'C', 4500, 'available', '[]'),
+    (16, 7, 'A', 5500, 'booked', '[]'),
+    (17, 7, 'B', 5500, 'booked', '[]'),
+    (18, 7, 'C', 5500, 'available', '[]'),
+    (19, 8, 'A', 4800, 'available', '[]'),
+    (20, 8, 'B', 4800, 'inactive', '[]'),
+    (21, 9, 'A', 4200, 'booked', '[]'),
+    (22, 9, 'B', 4200, 'booked', '[]'),
+    (23, 9, 'C', 4200, 'available', '[]'),
+    (24, 10, 'A', 3800, 'booked', '[]'),
+    (25, 10, 'B', 3800, 'booked', '[]'),
+    (26, 10, 'C', 3800, 'available', '[]'),
+    (27, 11, 'A', 3500, 'booked', '[]'),
+    (28, 11, 'B', 3500, 'available', '[]'),
+    (29, 12, 'A', 4500, 'booked', '[]'),
+    (30, 12, 'B', 4500, 'booked', '[]'),
+    (31, 12, 'C', 4500, 'available', '[]'),
+    (32, 13, 'A', 4200, 'booked', '[]'),
+    (33, 13, 'B', 4200, 'booked', '[]'),
+    (34, 13, 'C', 4200, 'booked', '[]'),
+    (35, 14, 'A', 5000, 'booked', '[{"old_rent":4800,"new_rent":5000,"changed_at":"2026-09-10 09:00:00"}]'),
+    (36, 14, 'B', 5000, 'available', '[]'),
+    (37, 15, 'A', 4800, 'available', '[]'),
+    (38, 15, 'B', 4800, 'available', '[]'),
+    (39, 16, 'A', 4500, 'booked', '[]'),
+    (40, 16, 'B', 4500, 'booked', '[]'),
+    (41, 17, 'A', 4000, 'booked', '[]'),
+    (42, 17, 'B', 4000, 'available', '[]'),
+    (43, 17, 'C', 4000, 'available', '[]'),
+    (44, 18, 'A', 4200, 'available', '[]'),
+    (45, 18, 'B', 4200, 'available', '[]'),
+    (46, 19, 'A', 3600, 'available', '[]'),
+    (47, 19, 'B', 3600, 'available', '[]'),
+    (48, 19, 'C', 3600, 'available', '[]'),
+    (49, 20, 'A', 3900, 'available', '[]'),
+    (50, 20, 'B', 3900, 'available', '[]');
 
 
 -- >>>>>>>>>> seed/04_newsfeed_and_interests.sql
 -- ====================================================================
--- Mess Finder demo data - Newsfeed, comments and interests
--- Tables: vacancy_posts, post_seats, seat_wanted_posts, post_comments, interests
--- Post 5 is expired and post 6 is closed, so the feed shows every status.
--- Run after the schema files. Load the seed files in number order.
+-- Mess Finder demo data - Newsfeed (posts), comments and interests
+-- Vacancy posts: 1..6, Seat-wanted posts: 7..11
 -- ====================================================================
 USE mess_finder;
 
--- Vacancy posts (made by managers)
-INSERT INTO vacancy_posts (post_id, mess_id, title, description, available_from, status, created_at) VALUES
-    (1, 1, 'Seats available in Mirpur 10 boys mess', 'Two seats are free from 1 December. Water, gas and a quiet study environment.', '2026-12-01', 'open', '2026-11-10 12:00:00'),
-    (2, 2, 'Two seats near DIU in Dhanmondi', 'Meals included. Walking distance from Daffodil International University.', '2026-12-01', 'open', '2026-11-12 11:00:00'),
-    (3, 4, 'Seats near NSU and IUB', 'Wifi and utility bills are included in the rent. Rooftop access for everyone.', '2026-11-25', 'open', '2026-11-15 15:00:00'),
-    (4, 3, 'Girls mess in Mohammadpur has seats', 'Safe building with a guard and CCTV. Meals are included.', '2026-12-01', 'open', '2026-11-18 10:00:00'),
-    (5, 5, 'Seats in Sunrise Ladies Mess, Uttara', 'Seats free from the first of November. Generator and meals included.', '2026-11-01', 'expired', '2026-10-05 10:00:00'),
-    (6, 1, 'One seat free in room 102', 'A single seat in room 102 is free this month.', '2026-08-05', 'closed', '2026-07-20 10:00:00');
+INSERT INTO posts (
+    post_id, post_type, mess_id, student_id, title, description, target_date,
+    seat_ids, area_id, university_id, budget_min, budget_max, mess_type, status, created_at
+) VALUES
+    -- Vacancy posts (1..6)
+    (1, 'vacancy', 1, NULL, 'Seats available in Mirpur 10 boys mess', 'Two seats are free from 1 December. Water, gas and a quiet study environment.', '2026-12-01', '[5,7,8]', NULL, NULL, NULL, NULL, NULL, 'open', '2026-11-10 12:00:00'),
+    (2, 'vacancy', 2, NULL, 'Two seats near DIU in Dhanmondi', 'Meals included. Walking distance from Daffodil International University.', '2026-12-01', '[15,18]', NULL, NULL, NULL, NULL, NULL, 'open', '2026-11-12 11:00:00'),
+    (3, 'vacancy', 4, NULL, 'Seats near NSU and IUB', 'Wifi and utility bills are included in the rent. Rooftop access for everyone.', '2026-11-25', '[31,36]', NULL, NULL, NULL, NULL, NULL, 'open', '2026-11-15 15:00:00'),
+    (4, 'vacancy', 3, NULL, 'Girls mess in Mohammadpur has seats', 'Safe building with a guard and CCTV. Meals are included.', '2026-12-01', '[23,26]', NULL, NULL, NULL, NULL, NULL, 'open', '2026-11-18 10:00:00'),
+    (5, 'vacancy', 5, NULL, 'Seats in Sunrise Ladies Mess, Uttara', 'Seats free from the first of November. Generator and meals included.', '2026-11-01', '[42,44]', NULL, NULL, NULL, NULL, NULL, 'expired', '2026-10-05 10:00:00'),
+    (6, 'vacancy', 1, NULL, 'One seat free in room 102', 'A single seat in room 102 is free this month.', '2026-08-05', '[5]', NULL, NULL, NULL, NULL, NULL, 'closed', '2026-07-20 10:00:00'),
 
--- Seats advertised in each vacancy post
-INSERT INTO post_seats (post_id, seat_id) VALUES
-    (1, 5),
-    (1, 7),
-    (1, 8),
-    (2, 15),
-    (2, 18),
-    (3, 31),
-    (3, 36),
-    (4, 23),
-    (4, 26),
-    (5, 42),
-    (5, 44),
-    (6, 5);
+    -- Seat-wanted posts (7..11)
+    (7,  'wanted', NULL, 28, 'Need a seat near DU from December', 'Second year student. Quiet and tidy. Looking for a boys mess close to Shahbag.', '2026-12-01', NULL, 8, 11, 3000, 4000, 'boys', 'open', '2026-11-14 18:00:00'),
+    (8,  'wanted', NULL, 29, 'Looking for a girls mess near BRAC', 'Need a safe girls mess in or around Badda. Meals are a plus.', '2026-12-01', NULL, 6, 13, 3500, 4500, 'girls', 'open', '2026-11-16 20:00:00'),
+    (9,  'wanted', NULL, 16, 'Moved out, need a new mess in Mirpur', 'I want to stay close to my previous area. Can pay on the first week of every month.', '2026-11-25', NULL, 1, 11, 3000, 3800, 'boys', 'open', '2026-11-19 21:00:00'),
+    (10, 'wanted', NULL, 30, 'Seat needed near NSU', 'Found one now, will update if needed.', '2026-12-05', NULL, 5, 12, 4000, 5000, 'boys', 'closed', '2026-10-20 14:00:00'),
+    (11, 'wanted', NULL, 23, 'Girls mess near NSU or Mohammadpur', 'Looking for a seat from the end of November.', '2026-11-30', NULL, 3, 12, 3500, 4500, 'girls', 'open', '2026-11-17 19:00:00');
 
--- Seat wanted posts (made by students)
-INSERT INTO seat_wanted_posts (wanted_id, student_id, title, description, area_id, university_id, budget_min, budget_max, mess_type, needed_from, status, created_at) VALUES
-    (1, 28, 'Need a seat near DU from December', 'Second year student. Quiet and tidy. Looking for a boys mess close to Shahbag.', 8, 2, 3000, 4000, 'boys', '2026-12-01', 'open', '2026-11-14 18:00:00'),
-    (2, 29, 'Looking for a girls mess near BRAC', 'Need a safe girls mess in or around Badda. Meals are a plus.', 6, 4, 3500, 4500, 'girls', '2026-12-01', 'open', '2026-11-16 20:00:00'),
-    (3, 16, 'Moved out, need a new mess in Mirpur', 'I want to stay close to my previous area. Can pay on the first week of every month.', 1, 2, 3000, 3800, 'boys', '2026-11-25', 'open', '2026-11-19 21:00:00'),
-    (4, 30, 'Seat needed near NSU', 'Found one now, will update if needed.', 5, 3, 4000, 5000, 'boys', '2026-12-05', 'closed', '2026-10-20 14:00:00'),
-    (5, 23, 'Girls mess near NSU or Mohammadpur', 'Looking for a seat from the end of November.', 3, 3, 3500, 4500, 'girls', '2026-11-30', 'open', '2026-11-17 19:00:00');
-
--- Comments (the duplicate one is soft deleted)
-INSERT INTO post_comments (user_id, vacancy_post_id, wanted_post_id, body, created_at, is_deleted) VALUES
-    (28, 1, NULL, 'Is the seat available from 1 December?', '2026-11-11 19:00:00', 0),
-    (2, 1, NULL, 'Yes, seat B in room 102 is free from 1 December.', '2026-11-11 19:30:00', 0),
-    (30, 3, NULL, 'Is wifi included in the rent?', '2026-11-15 20:00:00', 0),
-    (5, 3, NULL, 'Wifi and utility bills are included.', '2026-11-15 20:20:00', 0),
-    (29, 4, NULL, 'Are visitors allowed in the mess?', '2026-11-18 21:10:00', 0),
-    (4, 4, NULL, 'Visitors are allowed in the ground floor lobby until 8 pm.', '2026-11-18 21:40:00', 0),
-    (22, 4, NULL, 'Duplicate comment, ignore.', '2026-11-18 22:00:00', 1),
-    (2, NULL, 3, 'We have seats in Mirpur 10. Please check our mess.', '2026-11-20 12:05:00', 0),
-    (3, NULL, 1, 'Our seats start from 4,500, a little above your budget.', '2026-11-14 19:00:00', 0);
+-- Comments
+INSERT INTO post_comments (post_id, user_id, body, created_at, is_deleted) VALUES
+    (1, 28, 'Is the seat available from 1 December?', '2026-11-11 19:00:00', 0),
+    (1, 2,  'Yes, seat B in room 102 is free from 1 December.', '2026-11-11 19:30:00', 0),
+    (3, 30, 'Is wifi included in the rent?', '2026-11-15 20:00:00', 0),
+    (3, 5,  'Wifi and utility bills are included.', '2026-11-15 20:20:00', 0),
+    (4, 29, 'Are visitors allowed in the mess?', '2026-11-18 21:10:00', 0),
+    (4, 4,  'Visitors are allowed in the ground floor lobby until 8 pm.', '2026-11-18 21:40:00', 0),
+    (4, 22, 'Duplicate comment, ignore.', '2026-11-18 22:00:00', 1),
+    (9, 2,  'We have seats in Mirpur 10. Please check our mess.', '2026-11-20 12:05:00', 0),
+    (7, 3,  'Our seats start from 4,500, a little above your budget.', '2026-11-14 19:00:00', 0);
 
 -- Interested list
 INSERT INTO interests (student_id, mess_id, post_id, created_at) VALUES
@@ -1451,11 +1219,8 @@ INSERT INTO payments (payment_id, member_id, due_id, amount, payment_type, metho
 
 -- >>>>>>>>>> seed/06_reviews_visits_chat.sql
 -- ====================================================================
--- Mess Finder demo data - Reviews, visit requests and chat
--- Tables: reviews, visit_requests, conversations, messages
--- Only students who lived in a mess (current or ex member) have a review for it.
--- One message is in Bangla to show utf8mb4 works.
--- Run after the schema files. Load the seed files in number order.
+-- Mess Finder demo data - Reviews, visit requests and chat messages
+-- Merged: conversations + messages -> messages
 -- ====================================================================
 USE mess_finder;
 
@@ -1482,80 +1247,67 @@ INSERT INTO visit_requests (student_id, mess_id, visit_time, status, student_not
     (28, 2, '2026-11-26 11:00:00', 'pending', NULL, '2026-11-21 20:00:00'),
     (23, 3, '2026-11-15 10:00:00', 'cancelled', 'Plans changed.', '2026-11-12 09:00:00');
 
--- Conversations (last_message_at matches the last message below)
-INSERT INTO conversations (conversation_id, mess_id, student_id, last_message_at, created_at) VALUES
-    (1, 1, 28, '2026-11-21 09:30:00', '2026-11-11 19:05:00'),
-    (2, 4, 30, '2026-11-21 18:00:00', '2026-11-15 20:10:00'),
-    (3, 3, 29, '2026-11-19 10:20:00', '2026-11-18 21:00:00'),
-    (4, 2, 28, '2026-11-12 17:40:00', '2026-11-12 17:00:00'),
-    (5, 1, 16, '2026-11-20 12:35:00', '2026-11-20 12:00:00'),
-    (6, 3, 23, '2026-11-16 09:20:00', '2026-11-16 09:00:00');
-
--- Messages
-INSERT INTO messages (conversation_id, sender_id, body, is_read, sent_at) VALUES
-    (1, 28, 'Assalamu alaikum, is seat B in room 102 still free?', 1, '2026-11-11 19:05:00'),
-    (1, 2, 'Walaikum assalam. Yes, it is free from 1 December.', 1, '2026-11-11 19:20:00'),
-    (1, 28, 'Can I come and see the room tomorrow evening?', 1, '2026-11-11 19:25:00'),
-    (1, 2, 'Sure, come after 6 pm. Please send a visit request too.', 1, '2026-11-11 19:40:00'),
-    (1, 28, 'Done, I have sent the request. Thank you.', 1, '2026-11-20 10:15:00'),
-    (1, 2, 'Confirmed. See you on Tuesday evening.', 0, '2026-11-21 09:30:00'),
-    (2, 30, 'Hello, is wifi included in the rent?', 1, '2026-11-15 20:10:00'),
-    (2, 5, 'Yes, wifi and utility bills are included.', 1, '2026-11-15 20:30:00'),
-    (2, 30, 'Great. I will visit on 23 November.', 0, '2026-11-21 18:00:00'),
-    (3, 29, 'আপনার মেসে কি এখনো সিট খালি আছে?', 1, '2026-11-18 21:00:00'),
-    (3, 4, 'জি, দুইটা সিট খালি আছে। আপনি কোন ইউনিভার্সিটিতে পড়েন?', 1, '2026-11-18 21:30:00'),
-    (3, 29, 'BRAC University. Can I visit this week?', 1, '2026-11-19 10:00:00'),
-    (3, 4, 'Yes, you are welcome on Friday afternoon.', 0, '2026-11-19 10:20:00'),
-    (4, 28, 'Hi, do you have any seat near DU?', 1, '2026-11-12 17:00:00'),
-    (4, 3, 'Our seats start from 4,500. That is a bit above your budget.', 1, '2026-11-12 17:40:00'),
-    (5, 2, 'Hello Mehedi, we saw your post. We have a seat in Mirpur 10.', 1, '2026-11-20 12:00:00'),
-    (5, 16, 'Thanks. What is the rent?', 1, '2026-11-20 12:30:00'),
-    (5, 2, '3,500 per month for room 102 seat B.', 0, '2026-11-20 12:35:00'),
-    (6, 23, 'Hi, I lived here before. Can I come back in December?', 1, '2026-11-16 09:00:00'),
-    (6, 4, 'Of course. Seat C in room 101 will be free.', 1, '2026-11-16 09:20:00');
+-- Messages (directly keyed by mess_id + student_id)
+INSERT INTO messages (mess_id, student_id, sender_id, body, is_read, sent_at) VALUES
+    (1, 28, 28, 'Assalamu alaikum, is seat B in room 102 still free?', 1, '2026-11-11 19:05:00'),
+    (1, 28, 2,  'Walaikum assalam. Yes, it is free from 1 December.', 1, '2026-11-11 19:20:00'),
+    (1, 28, 28, 'Can I come and see the room tomorrow evening?', 1, '2026-11-11 19:25:00'),
+    (1, 28, 2,  'Sure, come after 6 pm. Please send a visit request too.', 1, '2026-11-11 19:40:00'),
+    (1, 28, 28, 'Done, I have sent the request. Thank you.', 1, '2026-11-20 10:15:00'),
+    (1, 28, 2,  'Confirmed. See you on Tuesday evening.', 0, '2026-11-21 09:30:00'),
+    (4, 30, 30, 'Hello, is wifi included in the rent?', 1, '2026-11-15 20:10:00'),
+    (4, 30, 5,  'Yes, wifi and utility bills are included.', 1, '2026-11-15 20:30:00'),
+    (4, 30, 30, 'Great. I will visit on 23 November.', 0, '2026-11-21 18:00:00'),
+    (3, 29, 29, 'আপনার মেসে কি এখনো সিট খালি আছে?', 1, '2026-11-18 21:00:00'),
+    (3, 29, 4,  'জি, দুইটা সিট খালি আছে। আপনি কোন ইউনিভার্সিটিতে পড়েন?', 1, '2026-11-18 21:30:00'),
+    (3, 29, 29, 'BRAC University. Can I visit this week?', 1, '2026-11-19 10:00:00'),
+    (3, 29, 4,  'Yes, you are welcome on Friday afternoon.', 0, '2026-11-19 10:20:00'),
+    (2, 28, 28, 'Hi, do you have any seat near DU?', 1, '2026-11-12 17:00:00'),
+    (2, 28, 3,  'Our seats start from 4,500. That is a bit above your budget.', 1, '2026-11-12 17:40:00'),
+    (1, 16, 2,  'Hello Mehedi, we saw your post. We have a seat in Mirpur 10.', 1, '2026-11-20 12:00:00'),
+    (1, 16, 16, 'Thanks. What is the rent?', 1, '2026-11-20 12:30:00'),
+    (1, 16, 2,  '3,500 per month for room 102 seat B.', 0, '2026-11-20 12:35:00'),
+    (3, 23, 23, 'Hi, I lived here before. Can I come back in December?', 1, '2026-11-16 09:00:00'),
+    (3, 23, 4,  'Of course. Seat C in room 101 will be free.', 1, '2026-11-16 09:20:00');
 
 
 -- >>>>>>>>>> seed/07_complaints_notifications.sql
 -- ====================================================================
--- Mess Finder demo data - Complaints and notifications
--- Tables: complaints, notifications
--- Notifications will be created by triggers later; these rows are only demo history.
--- Run after the schema files. Load the seed files in number order.
+-- Mess Finder demo data - Alerts (complaints and notifications)
 -- ====================================================================
 USE mess_finder;
 
 -- Complaints
-INSERT INTO complaints (complainant_id, against_user_id, mess_id, subject, description, status, admin_note, created_at, resolved_at) VALUES
-    (8, NULL, 1, 'Water supply stopped for two days', 'The pump in the building was broken and nobody fixed it for two days.', 'resolved', 'Manager repaired the pump on 6 November.', '2026-11-04 08:30:00', '2026-11-07 14:00:00'),
-    (30, 5, 4, 'Rent was higher than the post', 'The post said 4,200 but I was asked for 4,500.', 'in_review', NULL, '2026-11-18 16:00:00', NULL),
-    (2, 9, 1, 'Rent unpaid for two months', 'Sumon Ahmed has not paid the October and November rent.', 'open', NULL, '2026-11-21 12:00:00', NULL),
-    (3, 12, 2, 'Loud noise after midnight', 'A member keeps playing music after midnight.', 'dismissed', 'Could not verify the complaint.', '2026-10-12 23:30:00', '2026-10-15 11:00:00');
+INSERT INTO alerts (alert_type, user_id, against_user_id, mess_id, subject, body, status, admin_note, created_at, resolved_at) VALUES
+    ('complaint', 8, NULL, 1, 'Water supply stopped for two days', 'The pump in the building was broken and nobody fixed it for two days.', 'resolved', 'Manager repaired the pump on 6 November.', '2026-11-04 08:30:00', '2026-11-07 14:00:00'),
+    ('complaint', 30, 5, 4, 'Rent was higher than the post', 'The post said 4,200 but I was asked for 4,500.', 'in_review', NULL, '2026-11-18 16:00:00', NULL),
+    ('complaint', 2, 9, 1, 'Rent unpaid for two months', 'Sumon Ahmed has not paid the October and November rent.', 'open', NULL, '2026-11-21 12:00:00', NULL),
+    ('complaint', 3, 12, 2, 'Loud noise after midnight', 'A member keeps playing music after midnight.', 'dismissed', 'Could not verify the complaint.', '2026-10-12 23:30:00', '2026-10-15 11:00:00');
 
 -- Notifications
-INSERT INTO notifications (user_id, message, is_read, created_at) VALUES
-    (2, 'Rafsan Jani is interested in Rahman Boys Mess.', 1, '2026-11-10 20:00:00'),
-    (2, 'New comment on your post: Is the seat available from 1 December?', 1, '2026-11-11 19:00:00'),
-    (2, 'Rafsan Jani requested a visit on 24 Nov, 6:30 pm.', 0, '2026-11-20 10:10:00'),
-    (2, 'You have a new message from Mehedi Hasan.', 0, '2026-11-20 12:30:00'),
-    (5, 'New comment on your post: Is wifi included in the rent?', 1, '2026-11-15 20:00:00'),
-    (5, 'Tasnim Hossain requested a visit on 23 Nov, 5:00 pm.', 0, '2026-11-21 17:50:00'),
-    (28, 'Your visit to Rahman Boys Mess is confirmed for 24 Nov, 6:30 pm.', 0, '2026-11-21 09:30:00'),
-    (28, 'New message from Rahman Boys Mess.', 0, '2026-11-21 09:30:00'),
-    (29, 'New message from Shanti Girls Mess.', 0, '2026-11-19 10:20:00'),
-    (9, 'Your rent for November is overdue.', 0, '2026-11-11 08:00:00'),
-    (13, 'You still have 1,750 BDT left to pay for November.', 0, '2026-11-13 08:00:00'),
-    (26, 'Your rent for November is due on 25 Nov.', 0, '2026-11-18 12:05:00'),
-    (8, 'Your complaint was marked as resolved.', 1, '2026-11-07 14:00:00'),
-    (1, 'New mess waiting for verification: Badda Student Home.', 0, '2026-11-17 10:00:00'),
-    (1, 'New complaint: Rent was higher than the post.', 0, '2026-11-18 16:00:00'),
-    (7, 'Your mess is waiting for admin verification.', 1, '2026-11-17 10:05:00');
+INSERT INTO alerts (alert_type, user_id, body, is_read, created_at) VALUES
+    ('notification', 2, 'Rafsan Jani is interested in Rahman Boys Mess.', 1, '2026-11-10 20:00:00'),
+    ('notification', 2, 'New comment on your post: Is the seat available from 1 December?', 1, '2026-11-11 19:00:00'),
+    ('notification', 2, 'Rafsan Jani requested a visit on 24 Nov, 6:30 pm.', 0, '2026-11-20 10:10:00'),
+    ('notification', 2, 'You have a new message from Mehedi Hasan.', 0, '2026-11-20 12:30:00'),
+    ('notification', 5, 'New comment on your post: Is wifi included in the rent?', 1, '2026-11-15 20:00:00'),
+    ('notification', 5, 'Tasnim Hossain requested a visit on 23 Nov, 5:00 pm.', 0, '2026-11-21 17:50:00'),
+    ('notification', 28, 'Your visit to Rahman Boys Mess is confirmed for 24 Nov, 6:30 pm.', 0, '2026-11-21 09:30:00'),
+    ('notification', 28, 'New message from Rahman Boys Mess.', 0, '2026-11-21 09:30:00'),
+    ('notification', 29, 'New message from Shanti Girls Mess.', 0, '2026-11-19 10:20:00'),
+    ('notification', 9, 'Your rent for November is overdue.', 0, '2026-11-11 08:00:00'),
+    ('notification', 13, 'You still have 1,750 BDT left to pay for November.', 0, '2026-11-13 08:00:00'),
+    ('notification', 26, 'Your rent for November is due on 25 Nov.', 0, '2026-11-18 12:05:00'),
+    ('notification', 8, 'Your complaint was marked as resolved.', 1, '2026-11-07 14:00:00'),
+    ('notification', 1, 'New mess waiting for verification: Badda Student Home.', 0, '2026-11-17 10:00:00'),
+    ('notification', 1, 'New complaint: Rent was higher than the post.', 0, '2026-11-18 16:00:00'),
+    ('notification', 7, 'Your mess is waiting for admin verification.', 1, '2026-11-17 10:05:00');
 
 
 -- >>>>>>>>>> views/01_v_available_seats.sql
 -- ====================================================================
 -- v_available_seats
 -- Free seats of verified messes, with the room, mess and area details.
--- Used by: Browse messes (free seat count) and the Mess details page.
 -- ====================================================================
 USE mess_finder;
 
@@ -1571,12 +1323,12 @@ SELECT s.seat_id,
        me.mess_id,
        me.mess_name,
        me.mess_type,
-       a.area_id,
-       a.area_name
+       l.location_id AS area_id,
+       l.name        AS area_name
 FROM seats AS s
-JOIN rooms  AS r  ON r.room_id  = s.room_id
-JOIN messes AS me ON me.mess_id = r.mess_id
-JOIN areas  AS a  ON a.area_id  = me.area_id
+JOIN rooms     AS r  ON r.room_id     = s.room_id
+JOIN messes    AS me ON me.mess_id    = r.mess_id
+JOIN locations AS l  ON l.location_id = me.area_id AND l.location_type = 'area'
 WHERE s.status = 'available'
   AND r.is_active = 1
   AND me.status = 'verified';
@@ -1586,8 +1338,7 @@ WHERE s.status = 'available'
 -- ====================================================================
 -- v_mess_summary
 -- One row per mess with everything the mess card needs: area, rent range,
--- free seats and rating. Seats that are inactive are not counted.
--- Used by: Browse messes, Home page (top rated), Interested list.
+-- free seats and rating.
 -- ====================================================================
 USE mess_finder;
 
@@ -1604,8 +1355,8 @@ SELECT me.mess_id,
        me.advance_amount,
        me.latitude,
        me.longitude,
-       a.area_id,
-       a.area_name,
+       l.location_id AS area_id,
+       l.name        AS area_name,
        COALESCE(ss.total_seats, 0)  AS total_seats,
        COALESCE(ss.free_seats, 0)   AS free_seats,
        ss.min_rent,
@@ -1613,21 +1364,19 @@ SELECT me.mess_id,
        rv.avg_rating,
        COALESCE(rv.review_count, 0) AS review_count
 FROM messes AS me
-JOIN areas AS a ON a.area_id = me.area_id
+JOIN locations AS l ON l.location_id = me.area_id AND l.location_type = 'area'
 LEFT JOIN (
-    -- seat numbers per mess
     SELECT r.mess_id,
-           COUNT(*)                     AS total_seats,
-           SUM(s.status = 'available')  AS free_seats,
-           MIN(s.monthly_rent)          AS min_rent,
-           MAX(s.monthly_rent)          AS max_rent
+           COUNT(*)                    AS total_seats,
+           SUM(s.status = 'available') AS free_seats,
+           MIN(s.monthly_rent)         AS min_rent,
+           MAX(s.monthly_rent)         AS max_rent
     FROM rooms AS r
     JOIN seats AS s ON s.room_id = r.room_id
     WHERE r.is_active = 1 AND s.status <> 'inactive'
     GROUP BY r.mess_id
 ) AS ss ON ss.mess_id = me.mess_id
 LEFT JOIN (
-    -- rating numbers per mess
     SELECT mess_id,
            ROUND(AVG(rating), 2) AS avg_rating,
            COUNT(*)              AS review_count
@@ -1824,60 +1573,37 @@ WHERE d.status = 'overdue';
 -- >>>>>>>>>> views/08_v_newsfeed.sql
 -- ====================================================================
 -- v_newsfeed
--- The newsfeed: vacancy posts (from managers) and seat wanted posts (from
--- students) in one list. UNION ALL puts the two kinds of rows under the
--- same columns. Removed posts are left out; the page sorts by created_at.
+-- Both vacancy posts and seat-wanted posts from the unified posts table.
+-- Keeps the exact output columns expected by the API.
 -- ====================================================================
 USE mess_finder;
 
 CREATE OR REPLACE VIEW v_newsfeed AS
-SELECT 'vacancy'              AS post_type,
-       vp.post_id             AS post_id,
-       vp.created_at          AS created_at,
-       vp.mess_id             AS mess_id,
-       me.mess_name           AS author_name,
-       me.manager_id          AS author_user_id,
-       a.area_id              AS area_id,
-       a.area_name            AS area_name,
-       me.mess_type           AS mess_type,
-       vp.title               AS title,
-       vp.description         AS description,
-       vp.available_from      AS date_from,
-       CAST(NULL AS DECIMAL(10,2)) AS budget_min,
-       CAST(NULL AS DECIMAL(10,2)) AS budget_max,
-       vp.status              AS status,
+SELECT IF(p.post_type = 'wanted', 'seat_wanted', 'vacancy') AS post_type,
+       p.post_id                                            AS post_id,
+       p.created_at                                         AS created_at,
+       p.mess_id                                            AS mess_id,
+       IF(p.post_type = 'vacancy', me.mess_name, u.full_name) AS author_name,
+       IF(p.post_type = 'vacancy', me.manager_id, p.student_id) AS author_user_id,
+       IF(p.post_type = 'vacancy', me.area_id, p.area_id)   AS area_id,
+       l.name                                               AS area_name,
+       IF(p.post_type = 'vacancy', me.mess_type, p.mess_type) AS mess_type,
+       p.title                                              AS title,
+       p.description                                        AS description,
+       p.target_date                                        AS date_from,
+       p.budget_min                                         AS budget_min,
+       p.budget_max                                         AS budget_max,
+       p.status                                             AS status,
        (SELECT COUNT(*) FROM post_comments AS pc
-         WHERE pc.vacancy_post_id = vp.post_id AND pc.is_deleted = 0) AS comment_count,
-       (SELECT COUNT(*) FROM interests AS i WHERE i.post_id = vp.post_id) AS interest_count
-FROM vacancy_posts AS vp
-JOIN messes AS me ON me.mess_id = vp.mess_id
-JOIN areas  AS a  ON a.area_id  = me.area_id
-WHERE vp.status <> 'removed'
-
-UNION ALL
-
-SELECT 'seat_wanted'          AS post_type,
-       wp.wanted_id           AS post_id,
-       wp.created_at          AS created_at,
-       CAST(NULL AS SIGNED)   AS mess_id,
-       u.full_name            AS author_name,
-       wp.student_id          AS author_user_id,
-       wp.area_id             AS area_id,
-       a.area_name            AS area_name,
-       wp.mess_type           AS mess_type,
-       wp.title               AS title,
-       wp.description         AS description,
-       wp.needed_from         AS date_from,
-       wp.budget_min          AS budget_min,
-       wp.budget_max          AS budget_max,
-       wp.status              AS status,
-       (SELECT COUNT(*) FROM post_comments AS pc
-         WHERE pc.wanted_post_id = wp.wanted_id AND pc.is_deleted = 0) AS comment_count,
-       0                      AS interest_count
-FROM seat_wanted_posts AS wp
-JOIN users AS u ON u.user_id = wp.student_id
-LEFT JOIN areas AS a ON a.area_id = wp.area_id
-WHERE wp.status <> 'removed';
+         WHERE pc.post_id = p.post_id AND pc.is_deleted = 0) AS comment_count,
+       IF(p.post_type = 'vacancy',
+          (SELECT COUNT(*) FROM interests AS i WHERE i.post_id = p.post_id),
+          0)                                                AS interest_count
+FROM posts AS p
+LEFT JOIN messes    AS me ON me.mess_id = p.mess_id
+LEFT JOIN users     AS u  ON u.user_id  = p.student_id
+LEFT JOIN locations AS l  ON l.location_id = IF(p.post_type = 'vacancy', me.area_id, p.area_id)
+WHERE p.status <> 'removed';
 
 
 -- >>>>>>>>>> functions/01_fn_avg_rating.sql
@@ -2107,11 +1833,11 @@ BEGIN
 
     -- member details: from the student account if linked, otherwise from the parameters
     IF p_student_id IS NOT NULL THEN
-        SELECT u.full_name, u.phone, sp.gender
+        SELECT u.full_name, u.phone, u.gender
           INTO v_name, v_phone, v_gender
           FROM users AS u
-          JOIN student_profiles AS sp ON sp.student_id = u.user_id
          WHERE u.user_id = p_student_id
+           AND u.role = 'student'
            AND u.is_active = 1;
 
         IF v_name IS NULL THEN
@@ -2420,12 +2146,12 @@ BEGIN
         UPDATE rent_dues SET status = 'overdue' WHERE due_id = v_due_id;
 
         IF v_student_id IS NOT NULL THEN
-            INSERT INTO notifications (user_id, message)
-            VALUES (v_student_id, CONCAT('Your rent for ', v_month_text, ' is overdue.'));
+            INSERT INTO alerts (alert_type, user_id, body)
+            VALUES ('notification', v_student_id, CONCAT('Your rent for ', v_month_text, ' is overdue.'));
         END IF;
 
-        INSERT INTO notifications (user_id, message)
-        VALUES (v_manager_id, CONCAT('Overdue rent: ', v_member, ' (', v_month_text, ').'));
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', v_manager_id, CONCAT('Overdue rent: ', v_member, ' (', v_month_text, ').'));
 
         SET p_marked = p_marked + 1;
     END LOOP;
@@ -2438,8 +2164,7 @@ DELIMITER ;
 -- >>>>>>>>>> procedures/06_sp_expire_old_posts.sql
 -- ====================================================================
 -- sp_expire_old_posts
--- Open posts older than 30 days become "expired". After that nobody can
--- comment on them. Called by the event ev_expire_old_posts every day.
+-- Open posts older than 30 days become "expired".
 -- ====================================================================
 USE mess_finder;
 
@@ -2451,15 +2176,17 @@ CREATE PROCEDURE sp_expire_old_posts (
     OUT p_wanted_posts   INT
 )
 BEGIN
-    UPDATE vacancy_posts
+    UPDATE posts
        SET status = 'expired'
-     WHERE status = 'open'
+     WHERE post_type = 'vacancy'
+       AND status = 'open'
        AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
     SET p_vacancy_posts = ROW_COUNT();
 
-    UPDATE seat_wanted_posts
+    UPDATE posts
        SET status = 'expired'
-     WHERE status = 'open'
+     WHERE post_type = 'wanted'
+       AND status = 'open'
        AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY);
     SET p_wanted_posts = ROW_COUNT();
 END$$
@@ -2506,43 +2233,17 @@ DELIMITER ;
 
 -- >>>>>>>>>> procedures/08_sp_get_or_create_conversation.sql
 -- ====================================================================
--- sp_get_or_create_conversation
--- Opens the chat between a student and a mess. If the chat already exists
--- its id is returned, otherwise a new chat is created.
--- It uses INSERT ... ON DUPLICATE KEY UPDATE: the UNIQUE key (mess_id, student_id)
--- decides if the row exists, so two people clicking Chat at the same time
--- still end up with one conversation.
+-- sp_get_or_create_conversation (removed: conversations merged into messages)
 -- ====================================================================
 USE mess_finder;
 
 DROP PROCEDURE IF EXISTS sp_get_or_create_conversation;
 
-DELIMITER $$
-CREATE PROCEDURE sp_get_or_create_conversation (
-    IN  p_mess_id          INT,
-    IN  p_student_id       INT,
-    OUT p_conversation_id  INT
-)
-BEGIN
-    INSERT INTO conversations (mess_id, student_id)
-    VALUES (p_mess_id, p_student_id)
-    ON DUPLICATE KEY UPDATE conversation_id = LAST_INSERT_ID(conversation_id);
-
-    -- LAST_INSERT_ID() is the new id, or the old id that was set in the UPDATE part above
-    SET p_conversation_id = LAST_INSERT_ID();
-END$$
-DELIMITER ;
-
 
 -- >>>>>>>>>> procedures/09_sp_create_vacancy_post.sql
 -- ====================================================================
 -- sp_create_vacancy_post
--- A manager posts free seats on the newsfeed.
--- The seats come as a JSON list, for example [3, 5, 8]. JSON_TABLE turns the
--- list into rows so all the seats can be saved with one INSERT.
--- The post and its seats are saved in one transaction.
--- Triggers check that the mess is verified and every seat is a free seat of
--- this mess.
+-- A manager posts free seats on the newsfeed (seat_ids stored as JSON).
 -- ====================================================================
 USE mess_finder;
 
@@ -2554,11 +2255,12 @@ CREATE PROCEDURE sp_create_vacancy_post (
     IN  p_title           VARCHAR(150),
     IN  p_description     TEXT,
     IN  p_available_from  DATE,
-    IN  p_seat_ids        JSON,       -- for example '[3, 5, 8]'
+    IN  p_seat_ids        JSON,
     OUT p_post_id         INT
 )
 BEGIN
-    DECLARE v_mess_id INT;
+    DECLARE v_mess_id    INT;
+    DECLARE v_bad_seats  INT DEFAULT 0;
 
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -2575,16 +2277,27 @@ BEGIN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Create your mess before posting';
     END IF;
 
+    -- verify every seat exists, belongs to this mess, and is available
+    SELECT COUNT(*)
+      INTO v_bad_seats
+      FROM JSON_TABLE(p_seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt
+      LEFT JOIN seats AS s ON s.seat_id = jt.seat_id
+      LEFT JOIN rooms AS r ON r.room_id = s.room_id
+     WHERE s.seat_id IS NULL
+        OR r.mess_id <> v_mess_id
+        OR r.is_active = 0
+        OR s.status <> 'available';
+
+    IF v_bad_seats > 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Every seat must be an available seat of your mess';
+    END IF;
+
     START TRANSACTION;
 
-    INSERT INTO vacancy_posts (mess_id, title, description, available_from)
-    VALUES (v_mess_id, p_title, p_description, p_available_from);
+    INSERT INTO posts (post_type, mess_id, title, description, target_date, seat_ids)
+    VALUES ('vacancy', v_mess_id, p_title, p_description, p_available_from, p_seat_ids);
 
     SET p_post_id = LAST_INSERT_ID();
-
-    INSERT INTO post_seats (post_id, seat_id)
-    SELECT p_post_id, jt.seat_id
-      FROM JSON_TABLE(p_seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt;
 
     COMMIT;
 END$$
@@ -2594,14 +2307,10 @@ DELIMITER ;
 -- >>>>>>>>>> indexes/01_extra_indexes.sql
 -- ====================================================================
 -- Extra indexes for the queries the website runs most often.
--- (Primary keys, unique keys and foreign keys already have an index;
---  the tables in schema/ also have a few. These are the ones added on top.)
--- Run indexes/ after seed/, the tables must exist.
--- queries/advanced/09_index_explain_demo.sql shows what an index does with EXPLAIN.
 -- ====================================================================
 USE mess_finder;
 
--- Seat counts per room and status (free seats on every mess card)
+-- Seat counts per room and status
 ALTER TABLE seats
     ADD INDEX idx_seats_room_status (room_id, status);
 
@@ -2614,11 +2323,8 @@ ALTER TABLE payments
     ADD INDEX idx_payments_member_paid_at (member_id, paid_at);
 
 -- Newsfeed: open posts, newest first
-ALTER TABLE vacancy_posts
-    ADD INDEX idx_vacancy_posts_status_created (status, created_at);
-
-ALTER TABLE seat_wanted_posts
-    ADD INDEX idx_wanted_posts_status_created (status, created_at);
+ALTER TABLE posts
+    ADD INDEX idx_posts_status_created (status, created_at);
 
 -- Manager's visit request list
 ALTER TABLE visit_requests
@@ -2672,8 +2378,8 @@ BEGIN
 
     IF NEW.student_id IS NOT NULL THEN
         SELECT gender INTO v_student_gender
-          FROM student_profiles
-         WHERE student_id = NEW.student_id;
+          FROM users
+         WHERE user_id = NEW.student_id;
 
         IF v_student_gender <> NEW.gender THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Member gender does not match the student account';
@@ -2747,8 +2453,8 @@ BEGIN
               JOIN messes AS me ON me.mess_id = r.mess_id
              WHERE s.seat_id = NEW.seat_id;
 
-            INSERT INTO notifications (user_id, message)
-            VALUES (NEW.student_id,
+            INSERT INTO alerts (alert_type, user_id, body)
+            VALUES ('notification', NEW.student_id,
                     CONCAT('You were added to ', v_mess_name, ' (room ', v_room_no, ', seat ', v_seat_label, ').'));
         END IF;
     END IF;
@@ -2776,8 +2482,8 @@ BEGIN
               JOIN messes AS me ON me.mess_id = r.mess_id
              WHERE s.seat_id = NEW.seat_id;
 
-            INSERT INTO notifications (user_id, message)
-            VALUES (NEW.student_id,
+            INSERT INTO alerts (alert_type, user_id, body)
+            VALUES ('notification', NEW.student_id,
                     CONCAT('You were marked as left from ', v_mess_name, ' on ',
                            DATE_FORMAT(NEW.leave_date, '%e %b %Y'), '.'));
         END IF;
@@ -2790,11 +2496,9 @@ DELIMITER ;
 -- >>>>>>>>>> triggers/02_trg_seats.sql
 -- ====================================================================
 -- Triggers of seats
---
--- BEFORE UPDATE: a seat that has an active member cannot become inactive or free by hand.
--- AFTER UPDATE:
---   * rent changed   -> the old and new rent are saved in seat_rent_log
---   * seat not free anymore -> vacancy posts that have no free seat left are closed
+--   * BEFORE UPDATE: refuse freeing/deactivating a booked seat with active member;
+--                    append rent change to rent_history JSON
+--   * AFTER UPDATE: close vacancy posts that have no available seat left
 -- ====================================================================
 USE mess_finder;
 
@@ -2808,10 +2512,21 @@ BEFORE UPDATE ON seats
 FOR EACH ROW
 BEGIN
     IF OLD.status = 'booked' AND NEW.status IN ('available', 'inactive') THEN
-        -- allowed only when nobody lives in the seat any more
         IF EXISTS (SELECT 1 FROM mess_members WHERE seat_id = NEW.seat_id AND status = 'active') THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This seat has an active member';
         END IF;
+    END IF;
+
+    IF OLD.monthly_rent <> NEW.monthly_rent THEN
+        SET NEW.rent_history = JSON_ARRAY_APPEND(
+            COALESCE(OLD.rent_history, JSON_ARRAY()),
+            '$',
+            JSON_OBJECT(
+                'old_rent', OLD.monthly_rent,
+                'new_rent', NEW.monthly_rent,
+                'changed_at', DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')
+            )
+        );
     END IF;
 END$$
 
@@ -2820,22 +2535,18 @@ CREATE TRIGGER trg_seats_after_update
 AFTER UPDATE ON seats
 FOR EACH ROW
 BEGIN
-    IF OLD.monthly_rent <> NEW.monthly_rent THEN
-        INSERT INTO seat_rent_log (seat_id, old_rent, new_rent)
-        VALUES (NEW.seat_id, OLD.monthly_rent, NEW.monthly_rent);
-    END IF;
-
     IF OLD.status = 'available' AND NEW.status <> 'available' THEN
-        -- close the open posts of this seat that now have no free seat at all
-        UPDATE vacancy_posts AS vp
-           SET vp.status = 'closed'
-         WHERE vp.status = 'open'
-           AND vp.post_id IN (SELECT ps.post_id FROM post_seats AS ps WHERE ps.seat_id = NEW.seat_id)
-           AND NOT EXISTS (SELECT 1
-                             FROM post_seats AS ps2
-                             JOIN seats AS s2 ON s2.seat_id = ps2.seat_id
-                            WHERE ps2.post_id = vp.post_id
-                              AND s2.status = 'available');
+        UPDATE posts AS p
+           SET p.status = 'closed'
+         WHERE p.post_type = 'vacancy'
+           AND p.status = 'open'
+           AND JSON_CONTAINS(p.seat_ids, CAST(NEW.seat_id AS JSON))
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM JSON_TABLE(p.seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt
+                 JOIN seats AS s2 ON s2.seat_id = jt.seat_id
+                WHERE s2.status = 'available'
+           );
     END IF;
 END$$
 
@@ -2904,8 +2615,8 @@ BEGIN
     SELECT student_id INTO v_student_id FROM mess_members WHERE member_id = NEW.member_id;
 
     IF v_student_id IS NOT NULL THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (v_student_id,
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', v_student_id,
                 CONCAT('Payment of ', FORMAT(NEW.amount, 0), ' BDT received (', NEW.payment_type, ').'));
     END IF;
 END$$
@@ -2953,8 +2664,8 @@ BEGIN
     SELECT manager_id INTO v_manager_id FROM messes WHERE mess_id = NEW.mess_id;
     SELECT full_name  INTO v_student    FROM users  WHERE user_id = NEW.student_id;
 
-    INSERT INTO notifications (user_id, message)
-    VALUES (v_manager_id, CONCAT('New review from ', v_student, ': ', NEW.rating, ' out of 5.'));
+    INSERT INTO alerts (alert_type, user_id, body)
+    VALUES ('notification', v_manager_id, CONCAT('New review from ', v_student, ': ', NEW.rating, ' out of 5.'));
 END$$
 
 DELIMITER ;
@@ -2963,13 +2674,6 @@ DELIMITER ;
 -- >>>>>>>>>> triggers/05_trg_messages.sql
 -- ====================================================================
 -- Triggers of messages (chat)
---
--- BEFORE INSERT: the sender must be one of the two people of the chat:
---                the student, or the manager of the mess.
--- AFTER INSERT:
---   * conversations.last_message_at is updated (the inbox is sorted by it)
---   * the other person gets a notification. If an unread notification of
---     the same kind is already waiting, no second one is made.
 -- ====================================================================
 USE mess_finder;
 
@@ -2982,16 +2686,11 @@ CREATE TRIGGER trg_messages_before_insert
 BEFORE INSERT ON messages
 FOR EACH ROW
 BEGIN
-    DECLARE v_student_id INT;
     DECLARE v_manager_id INT;
 
-    SELECT c.student_id, me.manager_id
-      INTO v_student_id, v_manager_id
-      FROM conversations AS c
-      JOIN messes AS me ON me.mess_id = c.mess_id
-     WHERE c.conversation_id = NEW.conversation_id;
+    SELECT manager_id INTO v_manager_id FROM messes WHERE mess_id = NEW.mess_id;
 
-    IF NEW.sender_id <> v_student_id AND NEW.sender_id <> v_manager_id THEN
+    IF NEW.sender_id <> NEW.student_id AND NEW.sender_id <> v_manager_id THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Sender is not part of this conversation';
     END IF;
 END$$
@@ -3001,29 +2700,20 @@ CREATE TRIGGER trg_messages_after_insert
 AFTER INSERT ON messages
 FOR EACH ROW
 BEGIN
-    DECLARE v_student_id INT;
     DECLARE v_manager_id INT;
     DECLARE v_receiver   INT;
     DECLARE v_sender     VARCHAR(100);
     DECLARE v_text       VARCHAR(255);
 
-    UPDATE conversations
-       SET last_message_at = NEW.sent_at
-     WHERE conversation_id = NEW.conversation_id;
+    SELECT manager_id INTO v_manager_id FROM messes WHERE mess_id = NEW.mess_id;
 
-    SELECT c.student_id, me.manager_id
-      INTO v_student_id, v_manager_id
-      FROM conversations AS c
-      JOIN messes AS me ON me.mess_id = c.mess_id
-     WHERE c.conversation_id = NEW.conversation_id;
-
-    SET v_receiver = IF(NEW.sender_id = v_student_id, v_manager_id, v_student_id);
+    SET v_receiver = IF(NEW.sender_id = NEW.student_id, v_manager_id, NEW.student_id);
     SELECT full_name INTO v_sender FROM users WHERE user_id = NEW.sender_id;
     SET v_text = CONCAT('New message from ', v_sender, '.');
 
-    IF NOT EXISTS (SELECT 1 FROM notifications
-                    WHERE user_id = v_receiver AND is_read = 0 AND message = v_text) THEN
-        INSERT INTO notifications (user_id, message) VALUES (v_receiver, v_text);
+    IF NOT EXISTS (SELECT 1 FROM alerts
+                    WHERE alert_type = 'notification' AND user_id = v_receiver AND is_read = 0 AND body = v_text) THEN
+        INSERT INTO alerts (alert_type, user_id, body) VALUES ('notification', v_receiver, v_text);
     END IF;
 END$$
 
@@ -3032,18 +2722,13 @@ DELIMITER ;
 
 -- >>>>>>>>>> triggers/06_trg_posts_and_interests.sql
 -- ====================================================================
--- Triggers of the newsfeed: vacancy_posts, post_seats, interests, post_comments
---
---   * a vacancy post can be made only by a verified mess
---   * a post can advertise only free seats of its own mess
---   * Interested can be pressed only on a verified mess; the manager is told
---   * comments are closed on expired or removed posts; the owner of the post
---     is told about every new comment
+-- Triggers of newsfeed: posts, interests, post_comments
 -- ====================================================================
 USE mess_finder;
 
 DROP TRIGGER IF EXISTS trg_vacancy_posts_before_insert;
 DROP TRIGGER IF EXISTS trg_post_seats_before_insert;
+DROP TRIGGER IF EXISTS trg_posts_before_insert;
 DROP TRIGGER IF EXISTS trg_interests_before_insert;
 DROP TRIGGER IF EXISTS trg_interests_after_insert;
 DROP TRIGGER IF EXISTS trg_post_comments_before_insert;
@@ -3051,40 +2736,17 @@ DROP TRIGGER IF EXISTS trg_post_comments_after_insert;
 
 DELIMITER $$
 
-CREATE TRIGGER trg_vacancy_posts_before_insert
-BEFORE INSERT ON vacancy_posts
+CREATE TRIGGER trg_posts_before_insert
+BEFORE INSERT ON posts
 FOR EACH ROW
 BEGIN
     DECLARE v_status VARCHAR(20);
 
-    SELECT status INTO v_status FROM messes WHERE mess_id = NEW.mess_id;
-    IF v_status <> 'verified' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only a verified mess can make a post';
-    END IF;
-END$$
-
-
-CREATE TRIGGER trg_post_seats_before_insert
-BEFORE INSERT ON post_seats
-FOR EACH ROW
-BEGIN
-    DECLARE v_post_mess INT;
-    DECLARE v_seat_mess INT;
-    DECLARE v_seat_status VARCHAR(20);
-
-    SELECT mess_id INTO v_post_mess FROM vacancy_posts WHERE post_id = NEW.post_id;
-
-    SELECT r.mess_id, s.status
-      INTO v_seat_mess, v_seat_status
-      FROM seats AS s
-      JOIN rooms AS r ON r.room_id = s.room_id
-     WHERE s.seat_id = NEW.seat_id;
-
-    IF v_seat_mess <> v_post_mess THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This seat belongs to another mess';
-    END IF;
-    IF v_seat_status <> 'available' THEN
-        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only free seats can be posted';
+    IF NEW.post_type = 'vacancy' THEN
+        SELECT status INTO v_status FROM messes WHERE mess_id = NEW.mess_id;
+        IF v_status <> 'verified' THEN
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Only a verified mess can make a post';
+        END IF;
     END IF;
 END$$
 
@@ -3113,8 +2775,8 @@ BEGIN
     SELECT manager_id, mess_name INTO v_manager_id, v_mess_name FROM messes WHERE mess_id = NEW.mess_id;
     SELECT full_name INTO v_student FROM users WHERE user_id = NEW.student_id;
 
-    INSERT INTO notifications (user_id, message)
-    VALUES (v_manager_id, CONCAT(v_student, ' is interested in ', v_mess_name, '.'));
+    INSERT INTO alerts (alert_type, user_id, body)
+    VALUES ('notification', v_manager_id, CONCAT(v_student, ' is interested in ', v_mess_name, '.'));
 END$$
 
 
@@ -3124,12 +2786,7 @@ FOR EACH ROW
 BEGIN
     DECLARE v_status VARCHAR(20);
 
-    IF NEW.vacancy_post_id IS NOT NULL THEN
-        SELECT status INTO v_status FROM vacancy_posts WHERE post_id = NEW.vacancy_post_id;
-    ELSEIF NEW.wanted_post_id IS NOT NULL THEN
-        SELECT status INTO v_status FROM seat_wanted_posts WHERE wanted_id = NEW.wanted_post_id;
-    END IF;
-
+    SELECT status INTO v_status FROM posts WHERE post_id = NEW.post_id;
     IF v_status IN ('expired', 'removed') THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Comments are closed for this post';
     END IF;
@@ -3142,20 +2799,15 @@ FOR EACH ROW
 BEGIN
     DECLARE v_owner INT;
 
-    -- the owner of a vacancy post is the manager of the mess; of a seat wanted post, the student
-    IF NEW.vacancy_post_id IS NOT NULL THEN
-        SELECT me.manager_id
-          INTO v_owner
-          FROM vacancy_posts AS vp
-          JOIN messes AS me ON me.mess_id = vp.mess_id
-         WHERE vp.post_id = NEW.vacancy_post_id;
-    ELSE
-        SELECT student_id INTO v_owner FROM seat_wanted_posts WHERE wanted_id = NEW.wanted_post_id;
-    END IF;
+    SELECT IF(p.post_type = 'vacancy', me.manager_id, p.student_id)
+      INTO v_owner
+      FROM posts AS p
+      LEFT JOIN messes AS me ON me.mess_id = p.mess_id
+     WHERE p.post_id = NEW.post_id;
 
     IF v_owner IS NOT NULL AND v_owner <> NEW.user_id THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (v_owner, CONCAT('New comment on your post: ', LEFT(NEW.body, 80)));
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', v_owner, CONCAT('New comment on your post: ', LEFT(NEW.body, 80)));
     END IF;
 END$$
 
@@ -3164,14 +2816,9 @@ DELIMITER ;
 
 -- >>>>>>>>>> triggers/07_trg_visits_complaints_messes.sql
 -- ====================================================================
--- Triggers of visit_requests, complaints and messes
---
---   * visit request: the visit time must be in the future; the manager is
---     told about a new request; the student is told when it is confirmed or rejected
---   * complaint: every admin is told about a new complaint; the person who
---     complained is told when the status changes
---   * mess: the admins are told about a new mess; the manager is told when
---     the status of the mess changes (verified, suspended, closed)
+-- Triggers of visit_requests and messes
+-- (Complaint notifications are created in the backend because complaints
+--  and notifications share the alerts table.)
 -- ====================================================================
 USE mess_finder;
 
@@ -3211,8 +2858,8 @@ BEGIN
     SELECT manager_id INTO v_manager_id FROM messes WHERE mess_id = NEW.mess_id;
     SELECT full_name  INTO v_student    FROM users  WHERE user_id = NEW.student_id;
 
-    INSERT INTO notifications (user_id, message)
-    VALUES (v_manager_id,
+    INSERT INTO alerts (alert_type, user_id, body)
+    VALUES ('notification', v_manager_id,
             CONCAT(v_student, ' requested a visit on ', DATE_FORMAT(NEW.visit_time, '%e %b, %l:%i %p'), '.'));
 END$$
 
@@ -3226,33 +2873,10 @@ BEGIN
     IF OLD.status <> NEW.status AND NEW.status IN ('confirmed', 'rejected') THEN
         SELECT mess_name INTO v_mess_name FROM messes WHERE mess_id = NEW.mess_id;
 
-        INSERT INTO notifications (user_id, message)
-        VALUES (NEW.student_id,
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', NEW.student_id,
                 CONCAT('Your visit to ', v_mess_name, ' was ', NEW.status, ' (',
                        DATE_FORMAT(NEW.visit_time, '%e %b, %l:%i %p'), ').'));
-    END IF;
-END$$
-
-
-CREATE TRIGGER trg_complaints_after_insert
-AFTER INSERT ON complaints
-FOR EACH ROW
-BEGIN
-    INSERT INTO notifications (user_id, message)
-    SELECT user_id, CONCAT('New complaint: ', NEW.subject)
-      FROM users
-     WHERE role = 'admin' AND is_active = 1;
-END$$
-
-
-CREATE TRIGGER trg_complaints_after_update
-AFTER UPDATE ON complaints
-FOR EACH ROW
-BEGIN
-    IF OLD.status <> NEW.status THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (NEW.complainant_id,
-                CONCAT('Your complaint "', NEW.subject, '" is now ', REPLACE(NEW.status, '_', ' '), '.'));
     END IF;
 END$$
 
@@ -3262,8 +2886,8 @@ AFTER INSERT ON messes
 FOR EACH ROW
 BEGIN
     IF NEW.status = 'pending' THEN
-        INSERT INTO notifications (user_id, message)
-        SELECT user_id, CONCAT('New mess waiting for verification: ', NEW.mess_name, '.')
+        INSERT INTO alerts (alert_type, user_id, body)
+        SELECT 'notification', user_id, CONCAT('New mess waiting for verification: ', NEW.mess_name, '.')
           FROM users
          WHERE role = 'admin' AND is_active = 1;
     END IF;
@@ -3275,8 +2899,8 @@ AFTER UPDATE ON messes
 FOR EACH ROW
 BEGIN
     IF OLD.status <> NEW.status THEN
-        INSERT INTO notifications (user_id, message)
-        VALUES (NEW.manager_id,
+        INSERT INTO alerts (alert_type, user_id, body)
+        VALUES ('notification', NEW.manager_id,
                 CONCAT('Your mess ', NEW.mess_name, ' is now ', NEW.status, '.'));
     END IF;
 END$$

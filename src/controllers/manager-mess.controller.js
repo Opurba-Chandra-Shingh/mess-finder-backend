@@ -5,6 +5,8 @@ const AppError = require('../utils/app-error');
 const check = require('../utils/validate');
 const { getOwnMess, getOwnRoom, getOwnSeat } = require('../utils/find-records');
 const { groupRoomsAndSeats } = require('../utils/room-seats');
+const { FACILITY_MAP } = require('../config/facilities');
+const { expandFacilities, expandUniversities } = require('../utils/mess-json');
 
 // ---------- the mess ----------
 
@@ -59,56 +61,49 @@ function readMessForm(body) {
     };
 }
 
-// Saves the facilities and the nearby universities of a mess.
-async function saveLinks(connection, messId, form) {
-    if (form.facility_ids.length > 0) {
-        await connection.query(
-            'INSERT INTO mess_facilities (mess_id, facility_id) VALUES ?',
-            [form.facility_ids.map((id) => [messId, id])]
-        );
+// Validates facility_ids and nearby universities before saving as JSON on messes.
+async function validateLinks(connection, form) {
+    for (const id of form.facility_ids) {
+        if (!FACILITY_MAP.has(id)) {
+            throw new AppError(400, 'Unknown facility');
+        }
     }
     if (form.universities.length > 0) {
-        await connection.query(
-            'INSERT INTO mess_universities (mess_id, university_id, distance_km) VALUES ?',
-            [form.universities.map((u) => [messId, u.university_id, u.distance_km])]
+        const uniIds = [...new Set(form.universities.map((u) => u.university_id))];
+        const [rows] = await connection.query(
+            "SELECT location_id FROM locations WHERE location_type = 'university' AND location_id IN (?)",
+            [uniIds]
         );
+        if (rows.length !== uniIds.length) {
+            throw new AppError(400, 'Unknown university');
+        }
     }
 }
 
 // The whole mess of the manager with its facilities and nearby universities.
 async function loadOwnMess(managerId) {
     const mess = await getOwnMess(managerId);
-    const [facilities, universities] = await Promise.all([
-        query(
-            `SELECT f.facility_id, f.facility_name
-               FROM mess_facilities AS mf
-               JOIN facilities AS f ON f.facility_id = mf.facility_id
-              WHERE mf.mess_id = ? ORDER BY f.facility_name`, [mess.mess_id]),
-        query(
-            `SELECT un.university_id, un.short_name, un.name, mu.distance_km
-               FROM mess_universities AS mu
-               JOIN universities AS un ON un.university_id = mu.university_id
-              WHERE mu.mess_id = ? ORDER BY mu.distance_km`, [mess.mess_id]),
-    ]);
+    const facilities = expandFacilities(mess.facilities);
+    const universities = await expandUniversities(mess.nearby_universities);
     return { ...mess, facilities, universities };
 }
 
 // POST /api/manager/mess
-// A new mess waits for the admin to verify it (a trigger tells the admins).
 async function createMess(req, res) {
     const form = readMessForm(req.body);
 
     await withTransaction(async (connection) => {
-        const [result] = await connection.query(
+        await validateLinks(connection, form);
+        await connection.query(
             `INSERT INTO messes (manager_id, area_id, mess_name, address, description, mess_type, rules,
                                  established_year, contact_phone, contact_whatsapp, has_meal, meal_cost_monthly,
-                                 utility_included, advance_amount, latitude, longitude)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                 utility_included, advance_amount, latitude, longitude, facilities, nearby_universities)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [req.user.id, form.area_id, form.mess_name, form.address, form.description, form.mess_type, form.rules,
              form.established_year, form.contact_phone, form.contact_whatsapp, form.has_meal, form.meal_cost_monthly,
-             form.utility_included, form.advance_amount, form.latitude, form.longitude]
+             form.utility_included, form.advance_amount, form.latitude, form.longitude,
+             JSON.stringify(form.facility_ids), JSON.stringify(form.universities)]
         );
-        await saveLinks(connection, result.insertId, form);
     });
 
     res.status(201).json(await loadOwnMess(req.user.id));
@@ -120,27 +115,25 @@ async function getMess(req, res) {
 }
 
 // PUT /api/manager/mess
-// Changes the details. The status (verified, suspended...) is not changed here.
 async function updateMess(req, res) {
     const mess = await getOwnMess(req.user.id);
     const form = readMessForm(req.body);
 
     await withTransaction(async (connection) => {
+        await validateLinks(connection, form);
         await connection.query(
             `UPDATE messes
                 SET area_id = ?, mess_name = ?, address = ?, description = ?, mess_type = ?, rules = ?,
                     established_year = ?, contact_phone = ?, contact_whatsapp = ?, has_meal = ?,
-                    meal_cost_monthly = ?, utility_included = ?, advance_amount = ?, latitude = ?, longitude = ?
+                    meal_cost_monthly = ?, utility_included = ?, advance_amount = ?, latitude = ?, longitude = ?,
+                    facilities = ?, nearby_universities = ?
               WHERE mess_id = ?`,
             [form.area_id, form.mess_name, form.address, form.description, form.mess_type, form.rules,
              form.established_year, form.contact_phone, form.contact_whatsapp, form.has_meal,
              form.meal_cost_monthly, form.utility_included, form.advance_amount, form.latitude, form.longitude,
+             JSON.stringify(form.facility_ids), JSON.stringify(form.universities),
              mess.mess_id]
         );
-        // the link rows carry no history, so they are simply replaced
-        await connection.query('DELETE FROM mess_facilities WHERE mess_id = ?', [mess.mess_id]);
-        await connection.query('DELETE FROM mess_universities WHERE mess_id = ?', [mess.mess_id]);
-        await saveLinks(connection, mess.mess_id, form);
     });
 
     res.json(await loadOwnMess(req.user.id));

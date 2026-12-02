@@ -26,11 +26,11 @@ async function create(req, res) {
 // GET /api/visits/my
 async function mine(req, res) {
     res.json(await query(
-        `SELECT v.visit_id, v.mess_id, me.mess_name, a.area_name, v.visit_time, v.status, v.student_note, v.created_at,
+        `SELECT v.visit_id, v.mess_id, me.mess_name, a.name AS area_name, v.visit_time, v.status, v.student_note, v.created_at,
                 (v.status IN ('pending', 'confirmed') AND v.visit_time > NOW()) AS can_cancel
            FROM visit_requests AS v
            JOIN messes AS me ON me.mess_id = v.mess_id
-           JOIN areas AS a ON a.area_id = me.area_id
+           JOIN locations AS a ON a.location_id = me.area_id
           WHERE v.student_id = ?
           ORDER BY v.visit_time DESC`,
         [req.user.id]
@@ -73,8 +73,7 @@ async function forManager(req, res) {
                     v.visit_time, v.status, v.student_note, v.created_at
                FROM visit_requests AS v
                JOIN users AS u ON u.user_id = v.student_id
-               JOIN student_profiles AS sp ON sp.student_id = v.student_id
-               JOIN universities AS un ON un.university_id = sp.university_id
+               JOIN locations AS un ON un.location_id = u.university_id
               WHERE ${condition}
               ORDER BY (v.status = 'pending') DESC, v.visit_time DESC, v.visit_id DESC
               LIMIT ? OFFSET ?`,

@@ -50,7 +50,7 @@ async function myPosts(req, res) {
 
     const [totalRows, rows] = await Promise.all([
         query(
-            "SELECT COUNT(*) AS total FROM vacancy_posts WHERE mess_id = ? AND status <> 'removed'",
+            "SELECT COUNT(*) AS total FROM posts WHERE post_type = 'vacancy' AND mess_id = ? AND status <> 'removed'",
             [mess.mess_id]
         ),
         query(
@@ -74,7 +74,7 @@ async function closePost(req, res) {
     if (!post || post.status === 'removed') throw new AppError(404, 'Post not found');
     if (post.status !== 'open') throw new AppError(400, 'This post is not open');
 
-    await query("UPDATE vacancy_posts SET status = 'closed' WHERE post_id = ?", [postId]);
+    await query("UPDATE posts SET status = 'closed' WHERE post_id = ?", [postId]);
     res.json(await loadPost(mess.mess_id, postId));
 }
 

@@ -37,8 +37,8 @@ BEGIN
     SELECT manager_id INTO v_manager_id FROM messes WHERE mess_id = NEW.mess_id;
     SELECT full_name  INTO v_student    FROM users  WHERE user_id = NEW.student_id;
 
-    INSERT INTO notifications (user_id, message)
-    VALUES (v_manager_id, CONCAT('New review from ', v_student, ': ', NEW.rating, ' out of 5.'));
+    INSERT INTO alerts (alert_type, user_id, body)
+    VALUES ('notification', v_manager_id, CONCAT('New review from ', v_student, ': ', NEW.rating, ' out of 5.'));
 END$$
 
 DELIMITER ;

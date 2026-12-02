@@ -1,11 +1,6 @@
 -- ====================================================================
 -- sp_create_vacancy_post
--- A manager posts free seats on the newsfeed.
--- The seats come as a JSON list, for example [3, 5, 8]. JSON_TABLE turns the
--- list into rows so all the seats can be saved with one INSERT.
--- The post and its seats are saved in one transaction.
--- Triggers check that the mess is verified and every seat is a free seat of
--- this mess.
+-- A manager posts free seats on the newsfeed (seat_ids stored as JSON).
 -- ====================================================================
 USE mess_finder;
 
@@ -17,11 +12,12 @@ CREATE PROCEDURE sp_create_vacancy_post (
     IN  p_title           VARCHAR(150),
     IN  p_description     TEXT,
     IN  p_available_from  DATE,
-    IN  p_seat_ids        JSON,       -- for example '[3, 5, 8]'
+    IN  p_seat_ids        JSON,
     OUT p_post_id         INT
 )
 BEGIN
-    DECLARE v_mess_id INT;
+    DECLARE v_mess_id    INT;
+    DECLARE v_bad_seats  INT DEFAULT 0;
 
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -38,16 +34,27 @@ BEGIN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Create your mess before posting';
     END IF;
 
+    -- verify every seat exists, belongs to this mess, and is available
+    SELECT COUNT(*)
+      INTO v_bad_seats
+      FROM JSON_TABLE(p_seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt
+      LEFT JOIN seats AS s ON s.seat_id = jt.seat_id
+      LEFT JOIN rooms AS r ON r.room_id = s.room_id
+     WHERE s.seat_id IS NULL
+        OR r.mess_id <> v_mess_id
+        OR r.is_active = 0
+        OR s.status <> 'available';
+
+    IF v_bad_seats > 0 THEN
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Every seat must be an available seat of your mess';
+    END IF;
+
     START TRANSACTION;
 
-    INSERT INTO vacancy_posts (mess_id, title, description, available_from)
-    VALUES (v_mess_id, p_title, p_description, p_available_from);
+    INSERT INTO posts (post_type, mess_id, title, description, target_date, seat_ids)
+    VALUES ('vacancy', v_mess_id, p_title, p_description, p_available_from, p_seat_ids);
 
     SET p_post_id = LAST_INSERT_ID();
-
-    INSERT INTO post_seats (post_id, seat_id)
-    SELECT p_post_id, jt.seat_id
-      FROM JSON_TABLE(p_seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt;
 
     COMMIT;
 END$$

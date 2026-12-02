@@ -1,10 +1,8 @@
 -- ====================================================================
 -- Triggers of seats
---
--- BEFORE UPDATE: a seat that has an active member cannot become inactive or free by hand.
--- AFTER UPDATE:
---   * rent changed   -> the old and new rent are saved in seat_rent_log
---   * seat not free anymore -> vacancy posts that have no free seat left are closed
+--   * BEFORE UPDATE: refuse freeing/deactivating a booked seat with active member;
+--                    append rent change to rent_history JSON
+--   * AFTER UPDATE: close vacancy posts that have no available seat left
 -- ====================================================================
 USE mess_finder;
 
@@ -18,10 +16,21 @@ BEFORE UPDATE ON seats
 FOR EACH ROW
 BEGIN
     IF OLD.status = 'booked' AND NEW.status IN ('available', 'inactive') THEN
-        -- allowed only when nobody lives in the seat any more
         IF EXISTS (SELECT 1 FROM mess_members WHERE seat_id = NEW.seat_id AND status = 'active') THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'This seat has an active member';
         END IF;
+    END IF;
+
+    IF OLD.monthly_rent <> NEW.monthly_rent THEN
+        SET NEW.rent_history = JSON_ARRAY_APPEND(
+            COALESCE(OLD.rent_history, JSON_ARRAY()),
+            '$',
+            JSON_OBJECT(
+                'old_rent', OLD.monthly_rent,
+                'new_rent', NEW.monthly_rent,
+                'changed_at', DATE_FORMAT(NOW(), '%Y-%m-%d %H:%i:%s')
+            )
+        );
     END IF;
 END$$
 
@@ -30,22 +39,18 @@ CREATE TRIGGER trg_seats_after_update
 AFTER UPDATE ON seats
 FOR EACH ROW
 BEGIN
-    IF OLD.monthly_rent <> NEW.monthly_rent THEN
-        INSERT INTO seat_rent_log (seat_id, old_rent, new_rent)
-        VALUES (NEW.seat_id, OLD.monthly_rent, NEW.monthly_rent);
-    END IF;
-
     IF OLD.status = 'available' AND NEW.status <> 'available' THEN
-        -- close the open posts of this seat that now have no free seat at all
-        UPDATE vacancy_posts AS vp
-           SET vp.status = 'closed'
-         WHERE vp.status = 'open'
-           AND vp.post_id IN (SELECT ps.post_id FROM post_seats AS ps WHERE ps.seat_id = NEW.seat_id)
-           AND NOT EXISTS (SELECT 1
-                             FROM post_seats AS ps2
-                             JOIN seats AS s2 ON s2.seat_id = ps2.seat_id
-                            WHERE ps2.post_id = vp.post_id
-                              AND s2.status = 'available');
+        UPDATE posts AS p
+           SET p.status = 'closed'
+         WHERE p.post_type = 'vacancy'
+           AND p.status = 'open'
+           AND JSON_CONTAINS(p.seat_ids, CAST(NEW.seat_id AS JSON))
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM JSON_TABLE(p.seat_ids, '$[*]' COLUMNS (seat_id INT PATH '$')) AS jt
+                 JOIN seats AS s2 ON s2.seat_id = jt.seat_id
+                WHERE s2.status = 'available'
+           );
     END IF;
 END$$
 

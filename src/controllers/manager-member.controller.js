@@ -194,14 +194,13 @@ async function searchStudents(req, res) {
     const wantedGender = mess.mess_type === 'boys' ? 'male' : 'female';
 
     const rows = await query(
-        `SELECT u.user_id, u.full_name, u.email, u.phone, sp.gender, sp.department,
+        `SELECT u.user_id, u.full_name, u.email, u.phone, u.gender, u.department,
                 un.short_name AS university,
-                (sp.gender = ?) AS gender_ok,
+                (u.gender = ?) AS gender_ok,
                 EXISTS (SELECT 1 FROM mess_members AS m
                          WHERE m.student_id = u.user_id AND m.status = 'active') AS already_in_a_mess
            FROM users AS u
-           JOIN student_profiles AS sp ON sp.student_id = u.user_id
-           JOIN universities AS un ON un.university_id = sp.university_id
+           JOIN locations AS un ON un.location_id = u.university_id
           WHERE u.role = 'student' AND u.is_active = 1
             AND (u.email LIKE ? OR u.phone LIKE ? OR u.full_name LIKE ?)
           ORDER BY u.full_name

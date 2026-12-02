@@ -1,12 +1,9 @@
-// Complaints: a student or a manager reports a mess or a person. The admin handles them (next step).
+// Complaints: stored in `alerts` with alert_type = 'complaint'.
 const { query, pool } = require('../config/db');
 const AppError = require('../utils/app-error');
 const check = require('../utils/validate');
 
 // POST /api/complaints
-// { "subject": "...", "description": "...", "mess_id": 1, "against_user_id": 5 }
-// At least one of mess_id and against_user_id is needed. A manager's complaint is about his own mess
-// when no mess is given. A trigger tells every admin.
 async function create(req, res) {
     const body = req.body || {};
     const subject = check.text(body.subject, 'Subject', { min: 3, max: 150 });
@@ -26,24 +23,38 @@ async function create(req, res) {
     }
 
     const [result] = await pool.query(
-        'INSERT INTO complaints (complainant_id, against_user_id, mess_id, subject, description) VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO alerts (alert_type, user_id, against_user_id, mess_id, subject, body, status)
+         VALUES ('complaint', ?, ?, ?, ?, ?, 'open')`,
         [req.user.id, againstUserId, messId, subject, description]
     );
-    const rows = await query('SELECT * FROM complaints WHERE complaint_id = ?', [result.insertId]);
+
+    // notify active admins
+    await pool.query(
+        `INSERT INTO alerts (alert_type, user_id, body)
+         SELECT 'notification', user_id, CONCAT('New complaint: ', ?)
+           FROM users WHERE role = 'admin' AND is_active = 1`,
+        [subject]
+    );
+
+    const rows = await query(
+        `SELECT alert_id AS complaint_id, user_id AS complainant_id, against_user_id, mess_id,
+                subject, body AS description, status, admin_note, created_at, resolved_at
+           FROM alerts WHERE alert_id = ?`,
+        [result.insertId]
+    );
     res.status(201).json(rows[0]);
 }
 
 // GET /api/complaints/my
-// The complaints of the logged in user, with the status and the note of the admin.
 async function mine(req, res) {
     res.json(await query(
-        `SELECT c.complaint_id, c.subject, c.description, c.status, c.admin_note, c.created_at, c.resolved_at,
-                c.mess_id, me.mess_name, c.against_user_id, u.full_name AS against_name
-           FROM complaints AS c
+        `SELECT c.alert_id AS complaint_id, c.subject, c.body AS description, c.status, c.admin_note,
+                c.created_at, c.resolved_at, c.mess_id, me.mess_name, c.against_user_id, u.full_name AS against_name
+           FROM alerts AS c
            LEFT JOIN messes AS me ON me.mess_id = c.mess_id
            LEFT JOIN users AS u ON u.user_id = c.against_user_id
-          WHERE c.complainant_id = ?
-          ORDER BY c.created_at DESC, c.complaint_id DESC`,
+          WHERE c.alert_type = 'complaint' AND c.user_id = ?
+          ORDER BY c.created_at DESC, c.alert_id DESC`,
         [req.user.id]
     ));
 }

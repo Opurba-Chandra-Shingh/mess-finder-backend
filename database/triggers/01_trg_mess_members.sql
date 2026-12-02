@@ -40,8 +40,8 @@ BEGIN
 
     IF NEW.student_id IS NOT NULL THEN
         SELECT gender INTO v_student_gender
-          FROM student_profiles
-         WHERE student_id = NEW.student_id;
+          FROM users
+         WHERE user_id = NEW.student_id;
 
         IF v_student_gender <> NEW.gender THEN
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Member gender does not match the student account';
@@ -115,8 +115,8 @@ BEGIN
               JOIN messes AS me ON me.mess_id = r.mess_id
              WHERE s.seat_id = NEW.seat_id;
 
-            INSERT INTO notifications (user_id, message)
-            VALUES (NEW.student_id,
+            INSERT INTO alerts (alert_type, user_id, body)
+            VALUES ('notification', NEW.student_id,
                     CONCAT('You were added to ', v_mess_name, ' (room ', v_room_no, ', seat ', v_seat_label, ').'));
         END IF;
     END IF;
@@ -144,8 +144,8 @@ BEGIN
               JOIN messes AS me ON me.mess_id = r.mess_id
              WHERE s.seat_id = NEW.seat_id;
 
-            INSERT INTO notifications (user_id, message)
-            VALUES (NEW.student_id,
+            INSERT INTO alerts (alert_type, user_id, body)
+            VALUES ('notification', NEW.student_id,
                     CONCAT('You were marked as left from ', v_mess_name, ' on ',
                            DATE_FORMAT(NEW.leave_date, '%e %b %Y'), '.'));
         END IF;

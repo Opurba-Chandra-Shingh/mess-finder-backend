@@ -76,11 +76,11 @@ BEGIN
 
     -- member details: from the student account if linked, otherwise from the parameters
     IF p_student_id IS NOT NULL THEN
-        SELECT u.full_name, u.phone, sp.gender
+        SELECT u.full_name, u.phone, u.gender
           INTO v_name, v_phone, v_gender
           FROM users AS u
-          JOIN student_profiles AS sp ON sp.student_id = u.user_id
          WHERE u.user_id = p_student_id
+           AND u.role = 'student'
            AND u.is_active = 1;
 
         IF v_name IS NULL THEN

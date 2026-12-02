@@ -28,7 +28,7 @@ async function dashboard(req, res) {
               WHERE i.mess_id = ?
               ORDER BY i.created_at DESC
               LIMIT 3`, [mess.mess_id]),
-        query('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND is_read = 0', [req.user.id]),
+        query("SELECT COUNT(*) AS n FROM alerts WHERE alert_type = 'notification' AND user_id = ? AND is_read = 0", [req.user.id]),
     ]);
 
     res.json({

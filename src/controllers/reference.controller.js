@@ -1,13 +1,8 @@
 // Small lists the website needs for its forms and filters.
-// Areas and universities can be many, so a page does not have to load all of them: it can ask for
-//   ?q=dhaka   the ones that have this word in the name
-//   ?limit=8   only the first 8
-//   ?id=3      only this one (to show the name of a chosen one)
-// Without any of them the whole list comes, as before.
 const { query } = require('../config/db');
+const { FACILITIES } = require('../config/facilities');
 const check = require('../utils/validate');
 
-// Reads q, limit and id of the address. Gives the where part, its values and the limit part.
 function readSearch(req, nameColumns, idColumn) {
     const q = req.query;
     const where = ['1 = 1'];
@@ -19,7 +14,7 @@ function readSearch(req, nameColumns, idColumn) {
     }
     if (q.q !== undefined && String(q.q).trim() !== '') {
         const word = check.text(String(q.q), 'Search word', { max: 100 });
-        const like = `%${word.replace(/[\\%_]/g, '\\$&')}%`;           // the word is searched as plain text
+        const like = `%${word.replace(/[\\%_]/g, '\\$&')}%`;
         where.push('(' + nameColumns.map((column) => `${column} LIKE ?`).join(' OR ') + ')');
         nameColumns.forEach(() => params.push(like));
     }
@@ -34,21 +29,25 @@ function readSearch(req, nameColumns, idColumn) {
 
 // GET /api/reference/areas
 async function areas(req, res) {
-    const { where, params, limitSql } = readSearch(req, ['area_name'], 'area_id');
+    const { where, params, limitSql } = readSearch(req, ['name'], 'location_id');
     res.json(await query(
-        `SELECT area_id, area_name, city FROM areas WHERE ${where} ORDER BY area_name${limitSql}`,
+        `SELECT location_id AS area_id, name AS area_name, city
+           FROM locations
+          WHERE location_type = 'area' AND ${where}
+          ORDER BY name${limitSql}`,
         params
     ));
 }
 
 // GET /api/reference/universities
 async function universities(req, res) {
-    const { where, params, limitSql } = readSearch(req, ['un.short_name', 'un.name'], 'un.university_id');
+    const { where, params, limitSql } = readSearch(req, ['un.short_name', 'un.name'], 'un.location_id');
     res.json(await query(
-        `SELECT un.university_id, un.name, un.short_name, un.area_id, a.area_name, un.latitude, un.longitude
-           FROM universities AS un
-           JOIN areas AS a ON a.area_id = un.area_id
-          WHERE ${where}
+        `SELECT un.location_id AS university_id, un.name, un.short_name,
+                un.parent_area_id AS area_id, a.name AS area_name, un.latitude, un.longitude
+           FROM locations AS un
+           JOIN locations AS a ON a.location_id = un.parent_area_id
+          WHERE un.location_type = 'university' AND ${where}
           ORDER BY un.short_name${limitSql}`,
         params
     ));
@@ -56,7 +55,7 @@ async function universities(req, res) {
 
 // GET /api/reference/facilities
 async function facilities(req, res) {
-    res.json(await query('SELECT facility_id, facility_name FROM facilities ORDER BY facility_name'));
+    res.json(FACILITIES.slice().sort((a, b) => a.facility_name.localeCompare(b.facility_name)));
 }
 
 module.exports = { areas, universities, facilities };

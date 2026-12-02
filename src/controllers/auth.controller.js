@@ -20,14 +20,18 @@ function publicUser(user) {
     };
 }
 
-// "Green University of Bangladesh" -> "GUB" (the short name of a university that a student adds)
+// "Green University of Bangladesh" -> "GUB"; single-word input like "JUST" stays "JUST"
 function shortNameOf(name) {
     const small = ['of', 'and', 'the', 'for', 'in'];
-    const letters = name.split(/\s+/)
-        .filter((word) => word !== '' && !small.includes(word.toLowerCase()))
+    const words = name.trim().split(/\s+/).filter((word) => word !== '');
+    if (words.length <= 1) {
+        return name.trim().slice(0, 20);
+    }
+    const letters = words
+        .filter((word) => !small.includes(word.toLowerCase()))
         .map((word) => word[0].toUpperCase())
         .join('');
-    return (letters || name).slice(0, 20);
+    return (letters || name.trim()).slice(0, 20);
 }
 
 // A student whose university is not in the list can add it when he registers.
@@ -35,25 +39,39 @@ function shortNameOf(name) {
 // The place of a new university is not known, so it gets the average place of the other universities of the
 // same area (the Nearby search needs a place). The admin can see it in the list like any other.
 async function findOrCreateUniversity(connection, input) {
-    const [same] = await connection.query('SELECT university_id FROM universities WHERE name = ?', [input.name]);
-    if (same.length > 0) return same[0].university_id;
+    const [same] = await connection.query(
+        "SELECT location_id FROM locations WHERE location_type = 'university' AND name = ?",
+        [input.name]
+    );
+    if (same.length > 0) return same[0].location_id;
 
-    const [existingArea] = await connection.query('SELECT area_id FROM areas WHERE LOWER(area_name) = LOWER(?)', [input.areaName]);
-    let areaId = existingArea.length ? existingArea[0].area_id : null;
+    const [existingArea] = await connection.query(
+        "SELECT location_id FROM locations WHERE location_type = 'area' AND LOWER(name) = LOWER(?)",
+        [input.areaName]
+    );
+    let areaId = existingArea.length ? existingArea[0].location_id : null;
     if (!areaId) {
-        const [createdArea] = await connection.query('INSERT INTO areas (area_name) VALUES (?)', [input.areaName]);
+        const [createdArea] = await connection.query(
+            "INSERT INTO locations (location_type, name) VALUES ('area', ?)",
+            [input.areaName]
+        );
         areaId = createdArea.insertId;
     }
 
-    let [places] = await connection.query('SELECT AVG(latitude) AS lat, AVG(longitude) AS lng FROM universities WHERE area_id = ?', [areaId]);
+    let [places] = await connection.query(
+        "SELECT AVG(latitude) AS lat, AVG(longitude) AS lng FROM locations WHERE location_type = 'university' AND parent_area_id = ?",
+        [areaId]
+    );
     if (places[0].lat === null) {
-        [places] = await connection.query('SELECT AVG(latitude) AS lat, AVG(longitude) AS lng FROM universities');
+        [places] = await connection.query(
+            "SELECT AVG(latitude) AS lat, AVG(longitude) AS lng FROM locations WHERE location_type = 'university'"
+        );
     }
     const latitude = places[0].lat === null ? 23.8103 : Number(places[0].lat);
     const longitude = places[0].lng === null ? 90.4125 : Number(places[0].lng);
 
     const [result] = await connection.query(
-        'INSERT INTO universities (name, short_name, area_id, latitude, longitude) VALUES (?, ?, ?, ?, ?)',
+        "INSERT INTO locations (location_type, name, short_name, parent_area_id, latitude, longitude) VALUES ('university', ?, ?, ?, ?, ?)",
         [input.name, shortNameOf(input.name), areaId, latitude, longitude]
     );
     return result.insertId;
@@ -93,25 +111,22 @@ async function register(req, res) {
 
     const passwordHash = await bcrypt.hash(passwordText, 10);
 
-    // the user and the profile are saved together, or not at all
+    // the user and profile fields are saved in one row in users
     const userId = await withTransaction(async (connection) => {
-        const [result] = await connection.query(
-            'INSERT INTO users (full_name, email, phone, password_hash, role) VALUES (?, ?, ?, ?, ?)',
-            [fullName, email, phone, passwordHash, role]
-        );
-
         if (role === 'student') {
             const universityId = await findOrCreateUniversity(connection, profile.newUniversity);
-            await connection.query(
-                'INSERT INTO student_profiles (student_id, university_id, student_roll, department, gender) VALUES (?, ?, ?, ?, ?)',
-                [result.insertId, universityId, profile.roll, profile.department, profile.gender]
+            const [result] = await connection.query(
+                `INSERT INTO users (full_name, email, phone, password_hash, role, university_id, student_roll, department, gender)
+                 VALUES (?, ?, ?, ?, 'student', ?, ?, ?, ?)`,
+                [fullName, email, phone, passwordHash, universityId, profile.roll, profile.department, profile.gender]
             );
-        } else {
-            await connection.query(
-                'INSERT INTO manager_profiles (manager_id, nid_no, address) VALUES (?, ?, ?)',
-                [result.insertId, profile.nid, profile.address]
-            );
+            return result.insertId;
         }
+        const [result] = await connection.query(
+            `INSERT INTO users (full_name, email, phone, password_hash, role, nid_no, address)
+             VALUES (?, ?, ?, ?, 'manager', ?, ?)`,
+            [fullName, email, phone, passwordHash, profile.nid, profile.address]
+        );
         return result.insertId;
     });
 
@@ -192,16 +207,9 @@ async function updateProfile(req, res) {
         throw new AppError(400, 'Nothing to change');
     }
 
-    await withTransaction(async (connection) => {
-        if (changes.length > 0) {
-            await connection.query(`UPDATE users SET ${changes.join(', ')} WHERE user_id = ?`, [...values, userId]);
-        }
-        if (profileChanges.length > 0) {
-            const table = req.user.role === 'student' ? 'student_profiles' : 'manager_profiles';
-            const idColumn = req.user.role === 'student' ? 'student_id' : 'manager_id';
-            await connection.query(`UPDATE ${table} SET ${profileChanges.join(', ')} WHERE ${idColumn} = ?`, [...profileValues, userId]);
-        }
-    });
+    const allChanges = [...changes, ...profileChanges];
+    const allValues = [...values, ...profileValues];
+    await query(`UPDATE users SET ${allChanges.join(', ')} WHERE user_id = ?`, [...allValues, userId]);
 
     res.json(await loadMe(userId));
 }
@@ -234,11 +242,11 @@ async function loadMe(userId) {
 
     if (user.role === 'student') {
         const profiles = await query(
-            `SELECT sp.university_id, un.name AS university_name, un.short_name AS university_short_name,
-                    sp.student_roll, sp.department, sp.gender
-               FROM student_profiles AS sp
-               JOIN universities AS un ON un.university_id = sp.university_id
-              WHERE sp.student_id = ?`,
+            `SELECT u.university_id, un.name AS university_name, un.short_name AS university_short_name,
+                    u.student_roll, u.department, u.gender
+               FROM users AS u
+               JOIN locations AS un ON un.location_id = u.university_id
+              WHERE u.user_id = ?`,
             [user.user_id]
         );
         // the mess the student lives in right now, if the manager linked the account
@@ -257,7 +265,7 @@ async function loadMe(userId) {
 
     if (user.role === 'manager') {
         const profiles = await query(
-            'SELECT nid_no, address, is_verified FROM manager_profiles WHERE manager_id = ?',
+            'SELECT nid_no, address, is_verified FROM users WHERE user_id = ?',
             [user.user_id]
         );
         const messes = await query(

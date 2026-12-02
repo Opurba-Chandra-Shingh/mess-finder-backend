@@ -13,12 +13,12 @@ async function dashboard(req, res) {
             `SELECT COUNT(*) AS total, COALESCE(SUM(status = 'verified'), 0) AS verified,
                     COALESCE(SUM(status = 'pending'), 0) AS pending, COALESCE(SUM(status = 'suspended'), 0) AS suspended
                FROM messes`),
-        query("SELECT COUNT(*) AS open_complaints FROM complaints WHERE status IN ('open', 'in_review')"),
+        query("SELECT COUNT(*) AS open_complaints FROM alerts WHERE alert_type = 'complaint' AND status IN ('open', 'in_review')"),
         query(
-            `SELECT u.user_id, u.full_name, u.created_at
-               FROM manager_profiles AS mp JOIN users AS u ON u.user_id = mp.manager_id
-              WHERE mp.is_verified = 0 AND u.is_active = 1
-              ORDER BY u.created_at DESC LIMIT 5`),
+            `SELECT user_id, full_name, created_at
+               FROM users
+              WHERE role = 'manager' AND is_verified = 0 AND is_active = 1
+              ORDER BY created_at DESC LIMIT 5`),
         query("SELECT mess_id, mess_name, created_at FROM messes WHERE status = 'pending' ORDER BY created_at DESC LIMIT 5"),
     ]);
 
@@ -36,15 +36,16 @@ async function reports(req, res) {
     const [areas, topRated, newMembers, money, overdue] = await Promise.all([
         // verified messes and free seats in every area
         query(
-            `SELECT a.area_id, a.area_name,
+            `SELECT a.location_id AS area_id, a.name AS area_name,
                     COUNT(DISTINCT me.mess_id) AS verified_messes,
                     COALESCE(SUM(s.status = 'available'), 0) AS free_seats
-               FROM areas AS a
-               LEFT JOIN messes AS me ON me.area_id = a.area_id AND me.status = 'verified'
+               FROM locations AS a
+               LEFT JOIN messes AS me ON me.area_id = a.location_id AND me.status = 'verified'
                LEFT JOIN rooms AS r   ON r.mess_id = me.mess_id AND r.is_active = 1
                LEFT JOIN seats AS s   ON s.room_id = r.room_id AND s.status <> 'inactive'
-              GROUP BY a.area_id, a.area_name
-              ORDER BY verified_messes DESC, free_seats DESC, a.area_name`),
+              WHERE a.location_type = 'area'
+              GROUP BY a.location_id, a.name
+              ORDER BY verified_messes DESC, free_seats DESC, a.name`),
         // the best rated messes: RANK() numbers them, equal ratings share a place
         query(
             `SELECT mess_id, mess_name, area_name, avg_rating, review_count, ranking
